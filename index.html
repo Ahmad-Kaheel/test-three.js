@@ -63,6 +63,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { FullScreenQuad, Pass } from 'three/addons/postprocessing/Pass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
 /* ------------------------------------------------------------------ *
@@ -1686,10 +1687,10 @@ class ShaftPass extends Pass {
       uMoonAt: { value: moon.position }, uCone: { value: new THREE.Vector4(...axis, Math.cos(moon.angle) ** 2) }, uAir: { value: paintAir() }, uColour: { value: colour },
       uEye: { value: camera.position }, uToView: { value: camera.projectionMatrixInverse }, uToWorld: { value: camera.matrixWorld },
       uLens: { value: new THREE.Vector2(camera.near, camera.far) }, uStart: { value: 0 }, uSeconds: { value: 0 },
-      uSize: { value: new THREE.Vector2(1, 1) }, uMoteScale: { value: 1 },
+      uSize: { value: new THREE.Vector2(1, 1) }, uMoteScale: { value: 1 }, uMost: { value: SHAFTS.most },
     };
     const material = (name, fragmentShader, more) => new THREE.ShaderMaterial({
-      name, uniforms: this.uniforms, defines: { STEPS: SHAFTS.steps, MOST: (SHAFTS.most - 1 / 255).toFixed(4), DUST: SHAFTS.dust.brightness.toFixed(3) }, depthTest: false, depthWrite: false, fragmentShader: SHAFT_SHADER.common + fragmentShader,
+      name, uniforms: this.uniforms, defines: { STEPS: SHAFTS.steps, DUST: SHAFTS.dust.brightness.toFixed(3) }, depthTest: false, depthWrite: false, fragmentShader: SHAFT_SHADER.common + fragmentShader,
       vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4( position.xy, 1.0, 1.0 ); }', ...more,
     });
     this.walk = new FullScreenQuad(material('Shafts', SHAFT_SHADER.walk));
@@ -1731,7 +1732,7 @@ const SHAFT_SHADER = {
     #include <packing>
     uniform sampler2D uDepth, uPicture, uLight, uMotes, uOpening; uniform sampler2DShadow uShadow; uniform sampler3D uAir;
     uniform mat4 uMoonView, uToView, uToWorld; uniform vec3 uMoonAt, uColour, uEye; uniform vec4 uCone; uniform vec2 uLens, uSize;
-    uniform float uStart, uSeconds, uMoteScale;
+    uniform float uStart, uSeconds, uMoteScale, uMost;
 
     float deep( vec2 at ) { return - perspectiveDepthToViewZ( textureLod( uDepth, at, 0.0 ).x, uLens.x, uLens.y ); }
 
@@ -1813,11 +1814,11 @@ const SHAFT_SHADER = {
         sum += vec4( light.rgb, 1.0 ) * ( off.x * off.y + 0.001 ) / ( 0.05 + abs( light.a - depth ) );
       }
       vec3 shafts = sum.rgb / sum.a + texture2D( uMotes, vUv ).rgb;
-      if ( gain( gl_FragColor.rgb, shafts ) > MOST ) {
+      if ( gain( gl_FragColor.rgb, shafts ) > uMost ) {
         float low = 0.0, high = 1.0;               // halve in on the share that gives exactly the most
         for ( int i = 0; i < 8; i ++ ) {
           float share = ( low + high ) * 0.5;
-          if ( gain( gl_FragColor.rgb, shafts * share ) > MOST ) high = share; else low = share;
+          if ( gain( gl_FragColor.rgb, shafts * share ) > uMost ) high = share; else low = share;
         }
         shafts *= low;
       }
@@ -1869,6 +1870,78 @@ function scatterDust() {
   dust.setAttribute('position', new THREE.Float32BufferAttribute(places, 3));
   dust.setAttribute('way', new THREE.Float32BufferAttribute(ways, 4));
   return dust;
+}
+
+/**
+ * The colour grade: the last thing done to the finished picture, as a
+ * photographer would. The G key switches it off and on.
+ *
+ * Every step multiplies what is there, and none adds light of its own, so what
+ * was dark stays dark and nothing is pushed all the way to black.
+ */
+const GRADE = {
+  shadows: { towards: '#009c90', amount: 0.42 },      // teal
+  highlights: { towards: '#ffbd68', amount: 0.18 },   // warm gold
+  contrast: { amount: 0.25, around: 0.35 },           // the S-curve, and the brightness that it leaves alone
+  saturation: 1.15,
+  vignette: { amount: 0.34, from: 0.45 },             // `from` counts from the middle, 0, to a corner, 1
+  grain: { amount: 0.03, perSecond: 24 },
+  aberration: { amount: 0.0018, from: 0.5 },          // of the picture's size, red outwards and blue inwards
+};
+
+function buildGrade() {
+  const { shadows, highlights, contrast, saturation, vignette, grain, aberration } = GRADE;
+  const number = (v) => v.toFixed(5);
+  // A colour with its brightness taken out: it turns a picture, and never lights it.
+  const turn = ({ towards, amount }) => {
+    const rgb = new THREE.Color(towards).getRGB({}, THREE.SRGBColorSpace);
+    const bright = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+    return `vec3( ${[rgb.r, rgb.g, rgb.b].map((v) => number((v - bright) * amount)).join(', ')} )`;
+  };
+  const bend = Math.log(0.5) / Math.log(contrast.around);
+
+  return new ShaderPass(new THREE.ShaderMaterial({
+    name: 'Grade', depthTest: false, depthWrite: false,
+    uniforms: { tDiffuse: { value: null }, uSeconds: { value: 0 }, uPixelRatio: { value: renderer.getPixelRatio() } },
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4( position.xy, 1.0, 1.0 ); }',
+    fragmentShader: `
+      uniform sampler2D tDiffuse; uniform float uSeconds, uPixelRatio; varying vec2 vUv;
+
+      float brightness( vec3 c ) { return dot( c, vec3( 0.2126, 0.7152, 0.0722 ) ); }
+
+      // Whole numbers, because a sine is not the same on every graphics card.
+      float random( uvec3 v ) {
+        v = v * 1664525u + 1013904223u;
+        v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+        v ^= v >> 16u;
+        v.x += v.y * v.z;
+        return float( v.x >> 8u ) / 16777215.0;
+      }
+
+      void main() {
+        vec2 middle = vUv - 0.5;
+        float away = length( middle ) / 0.7071;        // 0 in the middle, 1 in a corner
+
+        vec2 split = middle * ${number(aberration.amount)} * smoothstep( ${number(aberration.from)}, 1.0, away );
+        vec3 c = vec3( texture2D( tDiffuse, vUv - split ).r, texture2D( tDiffuse, vUv ).g, texture2D( tDiffuse, vUv + split ).b );
+
+        float y = brightness( c );
+        c += y * ( ${turn(shadows)} * ( 1.0 - smoothstep( 0.05, 0.5, y ) ) + ${turn(highlights)} * smoothstep( 0.4, 0.9, y ) );
+
+        // The S-curve works on brightness alone, or it would add saturation too.
+        float x = pow( y, ${number(bend)} );
+        x = mix( x, x * x * ( 3.0 - 2.0 * x ), ${number(contrast.amount)} );
+        c *= pow( x, ${number(1 / bend)} ) / max( y, 1e-4 );
+
+        c = max( mix( vec3( brightness( c ) ), c, ${number(saturation)} ), 0.0 );
+        c *= 1.0 - ${number(vignette.amount)} * smoothstep( ${number(vignette.from)}, 1.0, away );
+
+        uvec3 speck = uvec3( gl_FragCoord.xy / uPixelRatio, uSeconds * ${number(grain.perSecond)} );
+        float noise = random( speck ) + random( speck + 71u ) - 1.0;
+        c += noise * ${number(grain.amount)} * min( 1.0, brightness( c ) * 6.0 );    // less in the dark, or it would reach black
+        gl_FragColor = vec4( c, 1.0 );
+      }`,
+  }));
 }
 
 /** Night sky, painted on the inside of the world: dark, and never quite black. */
@@ -2131,6 +2204,13 @@ const shafts = new ShaftPass(camera, moon);
 composer.addPass(shafts);
 composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.42, 0.55, 3));
 composer.addPass(new OutputPass());
+const grade = buildGrade();
+composer.addPass(grade);
+addEventListener('keydown', (event) => {
+  if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+  // By its place as well as its letter, because an Arabic keyboard types another one there.
+  if (event.code === 'KeyG' || event.key.toLowerCase() === 'g') grade.enabled = !grade.enabled;
+});
 
 function fit() {
   renderer.setSize(innerWidth, innerHeight);
@@ -2158,7 +2238,9 @@ renderer.setAnimationLoop((now) => {
     light.intensity = power * strength;
     current.flames[i].scale.set(1, 0.4 + strength * 0.6, 1);
   });
-  water.material.uniforms.uSeconds.value = shafts.uniforms.uSeconds.value = seconds;
+  for (const { uniforms } of [water.material, shafts, grade.material]) uniforms.uSeconds.value = seconds;
+  // The grade makes colours stronger, the shafts too, so they start from less.
+  shafts.uniforms.uMost.value = SHAFTS.most / (grade.enabled ? GRADE.saturation : 1) - 1 / 255;
   camera.position.set(...view.position);
   camera.lookAt(...view.target);
   scene.updateMatrixWorld();

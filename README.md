@@ -8,7 +8,7 @@ Open `index.html` in a browser. It needs the internet, because Three.js is
 loaded from a CDN. The button at the bottom left switches between the sculpted
 version and the one made of basic shapes. Everything in the meadow stands in the
 same place in both, and both are made of the same materials and stand in the same light, so
-the two can be compared.
+the two can be compared. The G key switches the colour grade off and on.
 
 ## Changing it
 
@@ -23,6 +23,7 @@ the two can be compared.
 | the moonlight, the night's colours and the low blue ambient | `MOON`, `NIGHT` and `buildLights()` in `index.html` |
 | the water: how much it reflects, its ripples, how clear it is | `WATER` in `index.html` |
 | the light shafts and the dust in them | `SHAFTS` in `index.html` |
+| the colour grade: tints, contrast, vignette, grain | `GRADE` in `index.html` |
 | how the flames flicker | `flicker()` in `index.html` |
 | the bloom and the exposure | section 10 of `index.html` |
 | the basic characters | section 5a of `index.html` |
@@ -103,3 +104,14 @@ gain, measured after the filmic curve.
 
 Bloom starts at a brightness that only flames, and glints of
 them, reach. The picture then goes through the ACES filmic curve.
+
+## The colour grade
+
+`buildGrade()` is the last pass, on the finished picture, and touches nothing in
+the scene. It turns shadows towards teal and highlights towards warm gold, bends
+the brightness into an S-curve, adds 15% saturation, and then darkens the corners,
+adds film grain and splits red from blue a little near the edges. Each step
+multiplies what is there, so it lifts no blacks and crushes none.
+
+With the grade on, the limit of the light shafts is lowered by as much as the
+saturation would raise it, so `most` in `SHAFTS` holds either way.
