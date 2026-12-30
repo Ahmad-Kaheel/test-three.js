@@ -6,7 +6,8 @@ A small Three.js scene: a baby says "Malak", a man says "Anas", then they say
 Open `index.html` in a browser. It needs the internet, because Three.js is
 loaded from a CDN. The button at the bottom left switches between the sculpted
 version and the one made of basic shapes. Everything in the meadow stands in the
-same place in both, so the two can be compared.
+same place in both, and both are made of the same materials, so the two can be
+compared.
 
 ## Changing it
 
@@ -15,7 +16,10 @@ same place in both, so the two can be compared.
 | where they stand and how they pose | `layout()` in `index.html` |
 | the camera | `cameraPath()` in `index.html` |
 | what is said, and when | `LINES` and `CUDDLE` in `index.html` |
-| the basic characters | section 4a of `index.html` |
+| what a surface is made of | `SURFACES` (basic) and `MADE_OF` (sculpted) in `index.html` |
+| how a material looks, and its flaws | `SUBSTANCES` in `index.html` |
+| the light | `buildLights()` in `index.html` |
+| the basic characters | section 5a of `index.html` |
 | the sculpted characters | `models/man.mjs` and `models/baby.mjs`, then build |
 | how many trees, flowers and so on, how big and how far out | `KINDS` in `index.html` |
 | where they all stand | `SEED` in `index.html`: another number, another meadow |
@@ -43,3 +47,17 @@ Each kind of thing is one `InstancedMesh`. `scatter()` places every copy from
 one seeded random function, so a reload gives the same meadow. It follows
 `cameraPath()` all the way round and leaves out any spot from which something
 could hide the two of them.
+
+## The materials
+
+There are no image files. Each substance (skin, hair, jersey, denim, leather,
+gold, glass, bark and so on) paints its height, colour, roughness and metalness
+on canvases when the page opens, and its normal map is worked out from the
+height. Recipes are written in millimetres, and patterns are drawn larger than
+life so that the camera can see them.
+
+The shapes have no UVs: a shader lays each texture on from three sides, using
+the position on the shape. That is why a new shape needs no unwrapping.
+
+Metal and glass reflect a small scene painted in `buildMirror()`. There are no
+shadows and there is no post-processing.

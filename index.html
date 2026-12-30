@@ -145,9 +145,675 @@ function story(seconds) {
 }
 
 /* ------------------------------------------------------------------ *
- *  4. GRAPHICS — the part to upgrade. There are two versions:
- *    4a. basic    — flat colours and basic shapes, built here
- *    4b. sculpted — the models from models/, in soft light
+ *  4. MATERIALS — what every surface is made of. No image files.
+ *
+ *  A surface is written 'substance #colour', for example 'denim #33343d'.
+ *  A substance paints four canvases: height, tint, roughness and metalness.
+ *  The height becomes the normal map. Recipes are written in millimetres,
+ *  `depth` is the millimetres from the lowest to the highest point, and the
+ *  weave, stitches and scratches are drawn larger than life, or a camera two
+ *  metres away would see none of them.
+ *
+ *  Every substance comes with its own small flaws. Two more are worked out on
+ *  the model: `worn` where an edge sticks out, and `dust` near the ground.
+ * ------------------------------------------------------------------ */
+const EARTH = '#c9b48f';
+
+const SUBSTANCES = {
+  /* ---- people ---- */
+  skin: {
+    size: 120, depth: 0.3, dust: 0,
+    paint({ base, cloud, marks, spot, line }) {
+      base(0.6, '#c4c4c4', 0.56);
+      cloud('tint', 4, '#d0a49c', 0.3);                           // flushed here, paler there
+      cloud('tint', 9, '#d2cfcd', 0.25);
+      cloud('rough', 5, '#5a5a5a', 0.5);                          // where it is a little oily
+      marks(2600, 1, (r) => { const s = 0.35 + r() * 0.5; return () => spot('height', s, '#000', 0.4); });
+      marks(90, 9, (r) => { const l = 4 + r() * 5; return () => line('height', [[0, 0], [l / 2, 0.8], [l, 0]], 0.35, '#000', 0.25); });
+      marks(9, 2, (r) => { const s = 0.4 + r() * 0.6; return () => spot('tint', s, '#8a5a44', 0.28); });   // freckles
+    },
+  },
+  hair: {
+    size: 90, depth: 2.4, dust: 0,
+    paint({ base, cloud, marks, line }) {
+      base(0.35, '#8e8e8e', 0.52);
+      marks(420, 50, (r) => {
+        const [l, bend, w, up] = [40 + r() * 50, (r() - 0.5) * 7, 0.7 + r() * 1.5, r()];
+        const path = [[0, -l / 2], [bend, 0], [0, l / 2]];
+        return () => {
+          line('height', path, w * 1.7, '#000', 0.5);
+          line('height', path, w, '#fff', 0.25 + up * 0.45);
+          line('tint', path, w, up > 0.5 ? '#fff' : '#2b2b2b', 0.16);
+          line('rough', path, w, up > 0.5 ? '#6a6a6a' : '#a6a6a6', 0.4);
+        };
+      });
+      cloud('tint', 3, '#5c5c5c', 0.35);
+      marks(26, 40, (r) => {                                      // strays that lie across the rest
+        const [a, b, c] = [r() * 24 - 12, r() * 24 - 12, r()];
+        const path = [[a, -30], [b, 0], [-a, 30]];
+        return () => { line('height', path, 0.8, '#fff', 0.8); line('tint', path, 0.6, '#fff', 0.2 + c * 0.2); };
+      });
+    },
+  },
+  lips: {
+    size: 40, depth: 0.5, dust: 0,
+    paint({ base, cloud, marks, line }) {
+      base(0.6, '#c8c8c8', 0.3);
+      cloud('tint', 4, '#8e6a66', 0.3);
+      cloud('rough', 6, '#fff', 0.25);
+      marks(120, 8, (r) => { const l = 3 + r() * 5; return () => line('height', [[0, 0], [0.4, l]], 0.5, '#000', 0.4); });
+    },
+  },
+
+  /* ---- cloth ---- */
+  jersey: {                                                       // brushed cotton sweatshirt
+    size: 96, depth: 1.3, dust: 0.12, worn: { to: '#ffffff', by: 0.22, roughness: 0.95 },
+    paint({ base, cloud, marks, grid, line, spot }) {
+      base(0.08, '#7a7a7a', 0.88);
+      grid(16, 20, (r) => {
+        const [fat, tone] = [1.75 + r() * 0.4, r()];
+        return () => {
+          for (const side of [-1, 1]) {
+            const path = [[side * 0.5, 2.9], [side * 1.5, 0], [side * 2.3, -2.4]];
+            line('height', path, fat, '#fff', 0.45);
+            line('height', path, fat * 0.55, '#fff', 0.5);
+            line('tint', path, fat, '#fff', 0.5 + tone * 0.12);
+          }
+        };
+      });
+      cloud('tint', 3, '#7c7c7c', 0.12);                          // washed unevenly
+      marks(26, 4, (r) => {                                       // pilling
+        const s = 0.9 + r() * 1.2;
+        return () => { spot('height', s, '#fff', 0.8); spot('tint', s, '#fff', 0.22); };
+      });
+      marks(16, 14, (r) => {                                      // lint and loose threads
+        const [l, b] = [5 + r() * 8, r() * 6 - 3];
+        return () => { line('height', [[0, 0], [l / 2, b], [l, 0]], 0.6, '#fff', 0.8); line('tint', [[0, 0], [l / 2, b], [l, 0]], 0.55, '#fff', 0.5); };
+      });
+    },
+  },
+  rib: {                                                          // cuffs, hems and socks
+    size: 56, depth: 2.6, dust: 0.3, worn: { to: '#ffffff', by: 0.2, roughness: 0.95 },
+    paint({ base, cloud, marks, grid, line, spot }) {
+      base(0.1, '#8f8f8f', 0.9);
+      grid(8, 14, (r) => {
+        const tone = r();
+        return () => {
+          for (const [w, a] of [[5.2, 0.3], [3.8, 0.35], [2.2, 0.4]]) line('height', [[0, -2.4], [0, 2.4]], w, '#fff', a);
+          line('height', [[-2, -2], [0, -1.2], [2, -2]], 0.6, '#000', 0.4);
+          line('tint', [[0, -2.4], [0, 2.4]], 4.4, '#fff', 0.2 + tone * 0.12);
+        };
+      });
+      cloud('tint', 3, '#6c6c6c', 0.28);
+      marks(12, 3, (r) => { const s = 0.8 + r(); return () => { spot('height', s, '#fff', 0.7); spot('tint', s, '#fff', 0.25); }; });
+    },
+  },
+  weave: {                                                        // plain cotton: collar and T-shirt
+    size: 48, depth: 0.7, dust: 0, worn: { to: '#ffffff', by: 0.25, roughness: 0.9 },
+    paint({ base, cloud, marks, grid, line }) {
+      base(0.25, '#b4b4b4', 0.82);
+      grid(16, 16, (r, i, j) => {
+        const [over, tone] = [(i + j) % 2 === 0, r()];
+        const path = over ? [[-1.6, 0], [1.6, 0]] : [[0, -1.6], [0, 1.6]];
+        return () => { line('height', path, 2.2, '#fff', 0.45); line('height', path, 1.1, '#fff', 0.4); line('tint', path, 2, '#fff', 0.1 + tone * 0.2); };
+      });
+      cloud('tint', 3, '#7a7a7a', 0.2);
+      marks(9, 20, (r) => { const l = 8 + r() * 12; return () => line('height', [[0, 0], [l, r.fixed * 6]], 1.4, '#000', 0.25); });   // creases
+    },
+  },
+  cord: {                                                         // drawstrings and laces
+    size: 14, px: 128, depth: 1.1, dust: 0.4,
+    paint({ base, cloud, grid, line }) {
+      base(0.15, '#a0a0a0', 0.85);
+      grid(4, 4, () => () => {
+        for (const side of [-1, 1]) { line('height', [[side * 0.2, 1.5], [side * 1.5, -1.3]], 1.3, '#fff', 0.7); line('tint', [[side * 0.2, 1.5], [side * 1.5, -1.3]], 1.1, '#fff', 0.35); }
+      });
+      cloud('tint', 3, '#5e5a50', 0.35);
+    },
+  },
+  denim: {                                                        // black jeans, washed often
+    size: 90, depth: 0.9, dust: 0.75, worn: { to: '#9aa1b4', by: 0.42, roughness: 0.92 },
+    paint({ base, cloud, marks, grid, line }) {
+      base(0.2, '#7c7c80', 0.86);
+      cloud('tint', 4, '#a9aebb', 0.45);
+      grid(22, 22, (r) => {
+        const tone = r();
+        return () => {
+          line('height', [[-2.05, 2.05], [2.05, -2.05]], 1.9, '#fff', 0.5);
+          line('height', [[-2.05, 2.05], [2.05, -2.05]], 0.9, '#fff', 0.45);
+          line('tint', [[-1.8, 1.8], [1.8, -1.8]], 1.5, tone > 0.72 ? '#e9ecf5' : '#3a3a40', 0.18 + tone * 0.2);
+        };
+      });
+      marks(70, 30, (r) => { const [l, a] = [10 + r() * 34, 0.12 + r() * 0.2]; return () => line('tint', [[0, 0], [0.3, l]], 0.9, '#dfe4f2', a); });   // slubs
+      marks(7, 40, (r) => {                                       // creases that have lost their dye
+        const [l, b] = [18 + r() * 24, r() * 8 - 4];
+        return () => { for (const w of [6, 4, 2]) line('tint', [[-l / 2, b], [0, 0], [l / 2, b]], w, '#cfd5e6', 0.05); line('height', [[-l / 2, b], [0, 0], [l / 2, b]], 3, '#fff', 0.15); };
+      });
+    },
+  },
+
+  /* ---- shoes ---- */
+  leather: {
+    size: 80, depth: 0.3, dust: 0.45, worn: { to: '#8d8373', by: 0.4, roughness: 0.8 },
+    paint({ base, cloud, marks, line, spot }) {
+      base(0.75, '#c9c7c2', 0.34);
+      marks(2600, 3, (r) => {                                     // the grain is a net of fine creases
+        const [a, l] = [r() * Math.PI, 1 + r() * 1.6];
+        const path = [[0, 0], [Math.cos(a) * l * 0.5 + 0.4, Math.sin(a) * l * 0.5], [Math.cos(a) * l, Math.sin(a) * l]];
+        return () => { line('height', path, 0.45, '#000', 0.5); line('tint', path, 0.4, '#8d8678', 0.12); };
+      });
+      cloud('rough', 5, '#a0a0a0', 0.35);
+      marks(5, 24, (r) => {                                       // where the toes bend it
+        const [l, b] = [12 + r() * 12, r() * 5];
+        return () => { line('height', [[0, 0], [l / 2, 2.4], [l, b]], 1.6, '#000', 0.5); line('tint', [[0, 0], [l / 2, 2.4], [l, b]], 1, '#8d8474', 0.3); };
+      });
+      marks(8, 12, (r) => {                                       // scuffs
+        const [a, l] = [r() * Math.PI, 3 + r() * 7];
+        const path = [[0, 0], [Math.cos(a) * l, Math.sin(a) * l]];
+        return () => { line('tint', path, 1.1, '#6a645b', 0.3); line('rough', path, 1.6, '#fff', 0.6); };
+      });
+      marks(8, 3, (r) => { const s = 1 + r() * 2; return () => spot('tint', s, '#a08e6c', 0.35); });
+    },
+  },
+  rubber: {
+    size: 50, px: 256, depth: 0.8, dust: 0.7, worn: { to: '#8b7f6b', by: 0.45, roughness: 0.95 },
+    paint({ base, cloud, marks, grid, spot, line }) {
+      base(0.35, '#b9b7b2', 0.72);
+      grid(14, 14, () => () => spot('height', 1.2, '#fff', 0.7));
+      cloud('tint', 4, '#7d705a', 0.5);
+      marks(20, 8, (r) => { const l = 3 + r() * 6; return () => { line('height', [[0, 0], [l, r.fixed * 2]], 0.6, '#000', 0.6); line('tint', [[0, 0], [l, r.fixed * 2]], 0.6, '#4f483c', 0.5); }; });
+    },
+  },
+
+  /* ---- metal and glass: the two that mirror the meadow ---- */
+  silver: {                                                       // the ring
+    size: 24, px: 256, depth: 0.12, dust: 0, mirror: 1.3, colour: '#dcdcd8', worn: { to: '#ffffff', by: 0.5, roughness: 0.14 },
+    paint(art) { polished(art, 0.16, '#5b564c'); },
+  },
+  gold: {                                                         // the bracelet
+    size: 24, px: 256, depth: 0.16, dust: 0, mirror: 1.3, colour: '#ffcf7a', worn: { to: '#fff0c4', by: 0.6, roughness: 0.14 },
+    paint(art) { polished(art, 0.16, '#7a4a1c'); },
+  },
+  zip: {                                                          // nickel teeth on a cloth tape
+    size: 18, px: 256, depth: 2, dust: 0, mirror: 1, colour: '#cfd0d2',
+    paint({ base, grid, box, marks, line }) {
+      base(0.15, '#4c4c52', 0.9, 0);
+      grid(1, 3, () => () => {
+        for (const [x, y] of [[-2.1, -1.5], [2.1, 1.5]]) {
+          for (const [grow, h] of [[0.3, 0.35], [0, 0.6], [-0.5, 1]]) box('height', x, y, 4.6 + grow, 2 + grow, '#fff', h);
+          box('tint', x, y, 4.6, 2, '#ffffff', 1);
+          box('rough', x, y, 4.6, 2, '#4a4a4a', 1);
+          box('metal', x, y, 4.6, 2, '#ffffff', 1);
+        }
+      }, true);
+      marks(30, 4, (r) => { const l = 1 + r() * 3; return () => { line('height', [[0, 0], [l, r.fixed]], 0.16, '#000', 0.6); line('rough', [[0, 0], [l, r.fixed]], 0.3, '#bbb', 0.7); }; });
+    },
+  },
+  glass: {                                                        // the clear dome over each eye
+    size: 40, px: 256, depth: 0.05, dust: 0, mirror: 0.4, clear: true,
+    paint({ base, cloud, marks, line, spot }) {
+      base(0.5, '#ffffff', 0.03);
+      cloud('rough', 3, '#888', 0.04);                            // a faint smear
+      marks(12, 12, (r) => { const l = 3 + r() * 8; return () => { line('height', [[0, 0], [l, r.fixed * 3]], 0.18, '#000', 0.6); line('rough', [[0, 0], [l, r.fixed * 3]], 0.25, '#bbb', 0.6); }; });
+      marks(10, 1, (r) => { const s = 0.15 + r() * 0.2; return () => spot('rough', s, '#fff', 0.8); });
+    },
+  },
+  iris: {                                                         // what lies under the glass
+    size: 30, px: 128, depth: 0.2, dust: 0,
+    paint({ base, cloud }) { base(0.5, '#c0c0c0', 0.5); cloud('tint', 6, '#8a6a5a', 0.4); },
+  },
+
+  /* ---- the meadow ---- */
+  earth: {                                                        // the trodden patch they stand on
+    size: 1100, px: 1024, depth: 20, dust: 0, worn: { to: '#a89670', by: 0.5, roughness: 1 },
+    paint({ base, cloud, marks, spot, line }) {
+      base(0.5, '#b8b2a8', 0.95);
+      cloud('height', 5, '#fff', 0.45); cloud('height', 9, '#000', 0.4);
+      cloud('tint', 4, '#8c7650', 0.55); cloud('tint', 12, '#efe6d2', 0.4);
+      marks(5200, 9, (r) => {                                     // sand and grit: round on top, never flat
+        const [s, tone] = [1.2 + r() ** 3 * 6, r()];
+        return () => {
+          for (const part of [1, 0.75, 0.45]) spot('height', s * part, '#fff', 0.22);
+          spot('tint', s, tone > 0.55 ? '#e9dfca' : '#8d7b5c', 0.35);
+        };
+      });
+      marks(26, 120, (r) => {                                     // dry cracks
+        const p = [[0, 0]]; for (let i = 0; i < 4; i += 1) p.push([p[i][0] + 12 + r() * 16, p[i][1] + r() * 30 - 15]);
+        return () => { line('height', p, 4, '#000', 0.45); line('tint', p, 2, '#6e5c40', 0.45); };
+      });
+      marks(40, 24, (r) => { const l = 10 + r() * 14; return () => { line('tint', [[0, 0], [l, r.fixed * 8]], 2.6, '#8fa05c', 0.8); line('height', [[0, 0], [l, r.fixed * 8]], 3, '#fff', 0.5); }; });   // blown grass
+    },
+  },
+  turf: {                                                         // short grass with the soil showing
+    size: 1500, px: 1024, depth: 22, dust: 0, macro: 0.35,
+    paint({ base, cloud, marks, line }) {
+      base(0.3, '#a5a58f', 0.95);
+      cloud('tint', 6, '#94795a', 0.75, 2.4);
+      cloud('height', 7, '#fff', 0.3);
+      marks(9000, 75, (r) => {                                    // leaning one way, more or less
+        const [a, l, tone] = [1.1 + (r() + r() - 1) * 1.5, 34 + r() * 40, r()];
+        const path = [[0, 0], [Math.cos(a) * l * 0.5, Math.sin(a) * l * 0.5], [Math.cos(a + 0.3) * l, Math.sin(a + 0.3) * l]];
+        const colour = tone > 0.95 ? '#cdbb86' : tone > 0.5 ? '#b3c088' : '#8b9b64';
+        return () => { line('height', path, 5.5, '#000', 0.12); line('height', path, 3.4, '#fff', 0.15 + tone * 0.25); line('tint', path, 3.4, colour, 0.5); };
+      });
+    },
+  },
+  blade: {                                                        // grass, stems and small leaves
+    size: 40, px: 256, depth: 0.9, dust: 0.25, worn: { to: '#cdb878', by: 0.3, roughness: 0.8 },
+    paint({ base, cloud, marks, grid, line, spot }) {
+      base(0.4, '#b0b0a8', 0.55);
+      grid(10, 1, (r) => { const a = 0.25 + r() * 0.4; return () => { line('height', [[0, -21], [0, 21]], 1.8, '#fff', a); line('tint', [[0, -21], [0, 21]], 0.9, '#eef2d2', a * 0.6); }; });
+      cloud('tint', 3, '#8a9a58', 0.45); cloud('tint', 5, '#d9c67e', 0.4, 3);     // dry patches
+      marks(14, 3, (r) => { const s = 0.4 + r() * 1; return () => { spot('tint', s, '#7a5a30', 0.6); spot('height', s, '#000', 0.5); }; });
+    },
+  },
+  petal: {
+    size: 40, px: 256, depth: 0.7, dust: 0.1, worn: { to: '#c98a62', by: 0.4, roughness: 0.8 },
+    paint({ base, cloud, marks, line, spot }) {
+      base(0.55, '#c6c2c0', 0.62);
+      marks(150, 16, (r) => { const [l, b] = [8 + r() * 14, r() * 4 - 2]; return () => { line('height', [[0, 0], [b, l / 2], [0, l]], 0.6, '#000', 0.45); line('tint', [[0, 0], [b, l / 2], [0, l]], 0.5, '#a8605a', 0.25); }; });
+      cloud('tint', 4, '#fff4ee', 0.4);
+      marks(7, 2, (r) => { const s = 0.4 + r(); return () => spot('tint', s, '#8f5a3a', 0.5); });
+    },
+  },
+  pollen: {
+    size: 12, px: 128, depth: 1, dust: 0,
+    paint({ base, marks, spot }) {
+      base(0.2, '#a8a08c', 0.95);
+      marks(220, 1, (r) => { const s = 0.35 + r() * 0.3; return () => { spot('height', s, '#fff', 0.8); spot('tint', s, '#fff', 0.35); }; });
+    },
+  },
+  cap: {                                                          // waxy skin: mushroom caps and berries
+    size: 60, px: 256, depth: 0.7, dust: 0.3, worn: { to: '#e9c3a4', by: 0.3, roughness: 0.6 },
+    paint({ base, cloud, marks, line, spot }) {
+      base(0.6, '#bcbab8', 0.3);
+      cloud('tint', 4, '#7c5a50', 0.45); cloud('rough', 5, '#b0b0b0', 0.5); cloud('height', 7, '#000', 0.25);
+      marks(8, 9, (r) => { const l = 3 + r() * 6; return () => { line('height', [[0, 0], [l, 1]], 0.7, '#000', 0.7); line('tint', [[0, 0], [l, 1]], 0.7, '#f1dcc8', 0.6); }; });   // nibbled
+      marks(12, 2, (r) => { const s = 0.4 + r() * 0.9; return () => { spot('tint', s, '#5a3a2c', 0.5); spot('height', s, '#000', 0.5); }; });
+    },
+  },
+  flesh: {                                                        // mushroom stalks, gills and warts
+    size: 40, px: 256, depth: 1, dust: 0.6, worn: { to: '#b79c74', by: 0.35, roughness: 0.95 },
+    paint({ base, cloud, marks, line }) {
+      base(0.45, '#c2beb4', 0.86);
+      marks(220, 20, (r) => { const [l, up] = [8 + r() * 20, r()]; return () => { line('height', [[0, 0], [0.6, l]], 0.9, up > 0.5 ? '#fff' : '#000', 0.4); line('tint', [[0, 0], [0.6, l]], 0.7, '#8b7656', 0.2); }; });
+      cloud('tint', 4, '#a08a64', 0.35);
+    },
+  },
+  foliage: {
+    size: 900, depth: 46, dust: 0, macro: 0.4, worn: { to: '#e6e8b8', by: 0.25, roughness: 0.6 },
+    paint({ base, cloud, marks, leaf, line, spot }) {
+      base(0.04, '#5f6b4a', 0.75);
+      marks(1500, 60, (r, i) => {
+        const [a, l, tone, high] = [r() * Math.PI * 2, 62 + r() * 34, r(), 0.25 + (i / 1500) * 0.75];
+        const colour = tone > 0.95 ? '#d6b979' : tone > 0.55 ? '#cbd3ae' : tone > 0.25 ? '#a9b588' : '#8a9a6a';
+        const holed = r() > 0.88;
+        return () => leaf(a, l, high, colour, holed);
+      });
+      cloud('rough', 4, '#4a4a4a', 0.4);
+    },
+  },
+  bark: {
+    size: 460, depth: 26, dust: 0.2, worn: { to: '#dcc7a8', by: 0.3, roughness: 0.95 },
+    paint({ base, cloud, marks, line, spot }) {
+      base(0.6, '#a79c90', 0.92);
+      marks(190, 130, (r) => {                                    // plates split by long furrows
+        const [l, a, b, w] = [60 + r() * 120, r() * 26 - 13, r() * 26 - 13, 5 + r() * 10];
+        const path = [[a, -l / 2], [b, 0], [-a, l / 2]];
+        return () => { line('height', path, w * 1.6, '#000', 0.3); line('height', path, w * 0.6, '#000', 0.6); line('tint', path, w, '#5a4634', 0.4); };
+      });
+      marks(240, 40, (r) => { const l = 12 + r() * 26; return () => { line('height', [[-l / 2, 0], [l / 2, r.fixed * 6]], 2.6, '#000', 0.4); }; });
+      cloud('height', 14, '#fff', 0.25);
+      cloud('tint', 5, '#a9b98a', 0.65, 3); cloud('tint', 9, '#dcd8c4', 0.4, 3);     // lichen
+    },
+  },
+  stone: {
+    size: 130, px: 256, depth: 3, dust: 0.7, worn: { to: '#f3ecdf', by: 0.35, roughness: 0.75 },
+    paint({ base, cloud, marks, spot, line }) {
+      base(0.5, '#b2aea8', 0.84);
+      cloud('height', 6, '#fff', 0.5); cloud('height', 12, '#000', 0.4);
+      cloud('tint', 4, '#857b6e', 0.5);
+      marks(900, 2, (r) => { const [s, tone] = [0.4 + r() * 0.9, r()]; return () => { spot('tint', s, tone > 0.5 ? '#f4f0e8' : '#4e483f', 0.55); spot('height', s, tone > 0.5 ? '#fff' : '#000', 0.4); }; });
+      marks(6, 60, (r) => { const p = [[0, 0], [14 + r() * 10, r() * 16 - 8], [34 + r() * 14, r() * 24 - 12]]; return () => { line('height', p, 1.3, '#000', 0.9); line('tint', p, 1, '#4c443a', 0.6); }; });
+      cloud('tint', 6, '#b7bd8c', 0.6, 3.5);                      // lichen
+    },
+  },
+};
+
+/** Fine brushing, scratches, dents, and tarnish that has gone dull. */
+function polished({ base, cloud, marks, line, spot }, roughness, tarnish) {
+  base(0.6, '#f0f0f0', roughness, 1);
+  marks(260, 14, (r) => { const [l, a] = [6 + r() * 8, r() * 0.25]; return () => { line('height', [[-l, 0], [l, r.fixed * 0.6]], 0.14, '#000', a); line('rough', [[-l, 0], [l, r.fixed * 0.6]], 0.16, '#fff', a * 0.6); }; });
+  marks(26, 8, (r) => {
+    const [a, l] = [r() * Math.PI, 2 + r() * 6];
+    const path = [[0, 0], [Math.cos(a) * l, Math.sin(a) * l]];
+    return () => { line('height', path, 0.32, '#000', 0.9); line('rough', path, 0.45, '#ccc', 0.6); line('tint', path, 0.3, '#fff', 0.5); };
+  });
+  marks(12, 2, (r) => { const s = 0.5 + r() * 0.9; return () => spot('height', s, '#000', 0.55); });
+  cloud('tint', 6, tarnish, 0.22, 1.4); cloud('rough', 4, '#a0a0a0', 0.3, 1.6);
+}
+
+/** Tileable noise, 0..1, `cells` lumps across. */
+function noise(random, pixels, cells) {
+  const out = new Float32Array(pixels * pixels);
+  for (let octave = 0, weight = 0.5, n = cells; octave < 4 && n < pixels; octave += 1, weight /= 2, n *= 2) {
+    const grid = Float32Array.from({ length: n * n }, random);
+    for (let y = 0; y < pixels; y += 1) {
+      const v = (y / pixels) * n;
+      const [y0, fy] = [Math.floor(v), v % 1];
+      const sy = fy * fy * (3 - 2 * fy);
+      for (let x = 0; x < pixels; x += 1) {
+        const u = (x / pixels) * n;
+        const [x0, fx] = [Math.floor(u), u % 1];
+        const sx = fx * fx * (3 - 2 * fx);
+        const [x1, y1] = [(x0 + 1) % n, (y0 + 1) % n];
+        const top = grid[y0 * n + x0] * (1 - sx) + grid[y0 * n + x1] * sx;
+        const low = grid[y1 * n + x0] * (1 - sx) + grid[y1 * n + x1] * sx;
+        out[y * pixels + x] += weight * (top * (1 - sy) + low * sy);
+      }
+    }
+  }
+  return out;
+}
+
+/** Paints one substance and returns its textures. Nothing is loaded. */
+function paintSubstance({ size, px = 512, depth, paint }, seed) {
+  const random = seededRandom(seed);
+  const scale = px / size;
+  const sheets = {};
+  for (const name of ['height', 'tint', 'rough', 'metal']) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = px;
+    sheets[name] = canvas.getContext('2d', { willReadFrequently: true });
+    Object.assign(sheets[name], { lineCap: 'round', lineJoin: 'round' });
+  }
+  const all = Object.values(sheets);
+  const grey = (v) => `rgb(${Math.round(v * 255)} ${Math.round(v * 255)} ${Math.round(v * 255)})`;
+
+  // Draws at (x, y), and again on the far side wherever it crosses the edge,
+  // so that the finished sheet repeats without a seam.
+  const stamp = (x, y, reach, turn, draw) => {
+    for (const dx of [-size, 0, size]) {
+      if (x + dx < -reach || x + dx > size + reach) continue;
+      for (const dy of [-size, 0, size]) {
+        if (y + dy < -reach || y + dy > size + reach) continue;
+        for (const s of all) { s.setTransform(scale, 0, 0, scale, (x + dx) * scale, (y + dy) * scale); s.rotate(turn); }
+        draw();
+      }
+    }
+  };
+  const inked = (sheet, colour, alpha, draw) => {
+    const s = sheets[sheet];
+    s.globalAlpha = alpha; s.fillStyle = s.strokeStyle = colour;
+    s.beginPath(); draw(s);
+  };
+
+  const art = {
+    base(height, tint, rough, metal = 0) {
+      Object.entries({ height: grey(height), tint, rough: grey(rough), metal: grey(metal) }).forEach(([name, colour]) => {
+        const s = sheets[name];
+        s.setTransform(1, 0, 0, 1, 0, 0); s.globalAlpha = 1; s.fillStyle = colour; s.fillRect(0, 0, px, px);
+      });
+    },
+    /** Soft patches of a colour. A higher `sharp` leaves fewer, smaller ones. */
+    cloud(sheet, cells, colour, amount, sharp = 1) {
+      const small = Math.min(px, 256);
+      const patch = document.createElement('canvas');
+      patch.width = patch.height = small;
+      const p = patch.getContext('2d');
+      p.fillStyle = colour; p.fillRect(0, 0, small, small);
+      const pixels = p.getImageData(0, 0, small, small);
+      noise(random, small, cells).forEach((v, i) => {
+        pixels.data[i * 4 + 3] = 255 * amount * THREE.MathUtils.smoothstep(v, 0.28 + (sharp - 1) * 0.08, 0.68) ** Math.min(sharp, 2);
+      });
+      p.putImageData(pixels, 0, 0);
+      const s = sheets[sheet];
+      s.setTransform(1, 0, 0, 1, 0, 0); s.globalAlpha = 1; s.drawImage(patch, 0, 0, px, px);
+    },
+    /** `roll` settles what one mark looks like; what it returns draws it. */
+    marks(count, reach, roll) {
+      for (let i = 0; i < count; i += 1) {
+        const r = () => random();
+        r.fixed = random() * 2 - 1;
+        stamp(random() * size, random() * size, reach, 0, roll(r, i));
+      }
+    },
+    /** One motif in every cell of a grid; `centred` puts column 0 on the edge. */
+    grid(across, down, roll, centred = false) {
+      const [w, h] = [size / across, size / down];
+      for (let j = 0; j < down; j += 1) {
+        for (let i = 0; i < across; i += 1) stamp((i + (centred ? 0 : 0.5)) * w, (j + 0.5) * h, Math.max(w, h), 0, roll(random, i, j));
+      }
+    },
+    spot: (sheet, radius, colour, alpha) => inked(sheet, colour, alpha, (s) => { s.arc(0, 0, radius, 0, 7); s.fill(); }),
+    box: (sheet, x, y, w, h, colour, alpha) => inked(sheet, colour, alpha, (s) => { s.roundRect(x - w / 2, y - h / 2, w, h, 0.4); s.fill(); }),
+    line: (sheet, points, width, colour, alpha) => inked(sheet, colour, alpha, (s) => {
+      s.lineWidth = width;
+      s.moveTo(...points[0]);
+      if (points.length === 3) s.quadraticCurveTo(...points[1], ...points[2]);
+      else for (const to of points.slice(1)) s.lineTo(...to);
+      s.stroke();
+    }),
+    leaf(angle, length, high, colour, holed) {
+      for (const s of all) s.rotate(angle);
+      const [l, w] = [length / 2, length * 0.3];
+      const shape = (s) => { s.moveTo(-l, 0); s.quadraticCurveTo(0, -w * 1.5, l, 0); s.quadraticCurveTo(0, w * 1.5, -l, 0); };
+      const slope = sheets.height.createLinearGradient(0, -w * 0.8, 0, w * 0.8);
+      slope.addColorStop(0, grey(high * 0.72)); slope.addColorStop(0.5, grey(high)); slope.addColorStop(1, grey(high * 0.72));
+      inked('height', slope, 1, (s) => { shape(s); s.fill(); });
+      inked('tint', colour, 1, (s) => { shape(s); s.fill(); });
+      inked('rough', '#8a8a8a', 1, (s) => { shape(s); s.fill(); });
+      art.line('height', [[-l, 0], [l * 0.9, 0]], 2.4, '#000', 0.35);
+      art.line('tint', [[-l, 0], [l * 0.9, 0]], 2, '#f0f2d8', 0.45);
+      if (holed) for (const s of ['height', 'tint']) inked(s, s === 'tint' ? '#4c5638' : '#000', 0.9, (c) => { c.arc(l * 0.3, w * 0.3, w * 0.22, 0, 7); c.fill(); });
+    },
+  };
+  paint(art);
+
+  const read = (name) => sheets[name].getImageData(0, 0, px, px).data;
+  const [height, tint, rough, metal] = ['height', 'tint', 'rough', 'metal'].map(read);
+
+  // The slope of the height sheet, in real proportions, is the normal map.
+  const relief = new Uint8Array(px * px * 4);
+  const steep = (depth / 255) * scale / 8;
+  const at = (x, y) => height[(((y + px) % px) * px + ((x + px) % px)) * 4];
+  for (let y = 0; y < px; y += 1) {
+    for (let x = 0; x < px; x += 1) {
+      const [a, b, c, d, e, f, g, h] = [at(x - 1, y - 1), at(x, y - 1), at(x + 1, y - 1), at(x - 1, y), at(x + 1, y), at(x - 1, y + 1), at(x, y + 1), at(x + 1, y + 1)];
+      const nx = -(c + 2 * e + h - a - 2 * d - f) * steep;
+      const ny = -(f + 2 * g + h - a - 2 * b - c) * steep;
+      const long = Math.hypot(nx, ny, 1);
+      const i = (y * px + x) * 4;
+      relief[i] = (nx / long * 0.5 + 0.5) * 255;
+      relief[i + 1] = (ny / long * 0.5 + 0.5) * 255;
+      relief[i + 2] = (0.5 / long + 0.5) * 255;
+      relief[i + 3] = 255;
+    }
+  }
+
+  // Three.js reads roughness from green and metalness from blue. Red is spare:
+  // it holds the patches that break up the dust and the worn edges.
+  const surface = new Uint8Array(px * px * 4);
+  const patches = noise(random, px, 5);
+  for (let i = 0; i < px * px; i += 1) {
+    surface.set([patches[i] * 255, rough[i * 4], metal[i * 4], 255], i * 4);
+  }
+
+  // How bright the tint is on the whole, so that a surface keeps its colour.
+  const mean = [0, 0, 0];
+  for (let i = 0; i < tint.length; i += 4) for (const k of [0, 1, 2]) mean[k] += (tint[i + k] / 255) ** 2.2;
+
+  const texture = (data, colourSpace = THREE.NoColorSpace) => {
+    const t = new THREE.DataTexture(data, px, px);
+    Object.assign(t, {
+      colorSpace: colourSpace, wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, anisotropy: 4,
+      magFilter: THREE.LinearFilter, minFilter: THREE.LinearMipmapLinearFilter, generateMipmaps: true, needsUpdate: true,
+    });
+    return t;
+  };
+  return {
+    tint: texture(new Uint8Array(tint), THREE.SRGBColorSpace), relief: texture(relief), surface: texture(surface),
+    mean: mean.map((sum) => sum / (px * px)),
+  };
+}
+
+/*
+ * The shapes have no unwrapped UVs, so a texture is laid on from three sides
+ * and the sides are blended where they meet. Position in the shape's own frame
+ * stands in for the UV, which keeps every pattern at its real size and makes it
+ * travel with the thing it is on.
+ */
+const SHADER = {
+  vertexStart: `
+    attribute float edge;
+    varying vec3 vSpot; varying vec3 vSide; varying float vEdge; varying float vHigh;`,
+  vertex: `
+    vSpot = position; vSide = normal; vEdge = edge;
+    vec4 standing = vec4( position, 1.0 );
+    #ifdef USE_INSTANCING
+      standing = instanceMatrix * standing;
+      vSpot += instanceMatrix[3].xyz * 3.7;          // or every copy has the same flaws
+    #endif
+    vHigh = ( modelMatrix * standing ).y;`,
+  fragmentStart: `
+    uniform float uTile; uniform float uMacro; uniform float uDust; uniform vec3 uDustColour;
+    uniform vec3 uWornColour; uniform vec2 uWorn;
+    varying vec3 vSpot; varying vec3 vSide; varying float vEdge; varying float vHigh;
+
+    void lay( vec2 uv, float weight, vec3 n, vec3 e0, vec3 e1, inout vec3 tint, inout vec3 surface, inout vec3 bend, vec4 d ) {
+      if ( weight <= 0.0 ) return;
+      tint += weight * textureGrad( map, uv, d.xy, d.zw ).rgb;
+      surface += weight * textureGrad( roughnessMap, uv, d.xy, d.zw ).rgb;
+      vec3 slope = textureGrad( normalMap, uv, d.xy, d.zw ).xyz * 2.0 - 1.0;
+      vec3 p0 = cross( n, e0 ), p1 = cross( e1, n );
+      vec3 t = p1 * d.x + p0 * d.z, b = p1 * d.y + p0 * d.w;
+      float size = max( dot( t, t ), dot( b, b ) );
+      if ( size > 0.0 ) bend += weight * ( t * slope.x + b * slope.y ) * inversesqrt( size ) / max( slope.z, 0.25 );
+    }`,
+  map: `
+    vec3 tint = vec3( 0.0 ), surface = vec3( 0.0 ), bend = vec3( 0.0 );
+    {
+      vec3 n = normalize( vNormal ) * ( gl_FrontFacing ? 1.0 : - 1.0 );
+      vec3 side = pow( abs( normalize( vSide ) ), vec3( 6.0 ) );
+      side = max( side / ( side.x + side.y + side.z ) - 0.06, 0.0 );
+      side /= side.x + side.y + side.z;
+      vec3 p = vSpot * uTile, d0 = dFdx( p ), d1 = dFdy( p );
+      vec3 e0 = dFdx( - vViewPosition ), e1 = dFdy( - vViewPosition );
+      lay( p.zy, side.x, n, e0, e1, tint, surface, bend, vec4( d0.zy, d1.zy ) );
+      lay( p.xz, side.y, n, e0, e1, tint, surface, bend, vec4( d0.xz, d1.xz ) );
+      lay( p.xy, side.z, n, e0, e1, tint, surface, bend, vec4( d0.xy, d1.xy ) );
+      if ( uMacro > 0.0 ) {                          // large patches hide the repeat
+        vec2 wide = ( side.y > 0.5 ? p.xz : side.x > 0.5 ? p.zy : p.xy ) * 0.137;
+        tint *= 1.0 + uMacro * ( textureGrad( roughnessMap, wide, vec2( 0.002 ), vec2( 0.002 ) ).r * 2.0 - 0.95 );
+      }
+    }
+    diffuseColor.rgb *= tint;`,
+  flaws: `
+    float worn = uWorn.x * smoothstep( 0.45, 0.75, vEdge * 0.7 + ( surface.r - 0.45 ) );
+    diffuseColor.rgb = mix( diffuseColor.rgb, uWornColour, worn );
+    surface.g = mix( surface.g, uWorn.y, worn );
+    float upwards = inverseTransformDirection( normalize( vNormal ), viewMatrix ).y * ( gl_FrontFacing ? 1.0 : - 1.0 );
+    float dust = uDust * ( 0.45 * smoothstep( 0.35, 1.0, upwards ) + 0.8 * exp( - max( vHigh, 0.0 ) / 0.06 ) );
+    dust *= smoothstep( 0.2, 0.62, surface.r );
+    diffuseColor.rgb = mix( diffuseColor.rgb, uDustColour, dust );
+    surface.g = mix( surface.g, 1.0, dust );`,
+};
+
+const painted = new Map();
+const materials = new Map();
+let meadowMirror = null;                  // set in section 9, before anything is made
+
+/** The material for a surface such as 'denim #33343d'. */
+function made(surface, vertexColors = false) {
+  const key = surface + vertexColors;
+  if (materials.has(key)) return materials.get(key);
+  const [substance, colour] = surface.split(' ');
+  const recipe = SUBSTANCES[substance];
+  if (!painted.has(substance)) painted.set(substance, paintSubstance(recipe, 7000 + Object.keys(SUBSTANCES).indexOf(substance)));
+  const { tint, relief, surface: packed, mean } = painted.get(substance);
+
+  const material = new THREE.MeshStandardMaterial({
+    map: tint, normalMap: relief, roughnessMap: packed, metalnessMap: packed, roughness: 1, metalness: 1,
+    vertexColors, side: THREE.DoubleSide,
+  });
+  if (recipe.colour) material.color.set(recipe.colour);
+  else {
+    if (!vertexColors) material.color.set(colour);
+    material.color.r /= mean[0]; material.color.g /= mean[1]; material.color.b /= mean[2];
+  }
+  if (recipe.mirror) Object.assign(material, { envMap: meadowMirror, envMapIntensity: recipe.mirror });
+  // Clear glass adds what it reflects to whatever is behind it, and nothing else.
+  if (recipe.clear) Object.assign(material, { color: new THREE.Color(0), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+
+  const worn = recipe.worn ?? { to: '#ffffff', by: 0, roughness: 1 };
+  const uniforms = {
+    uTile: { value: 1000 / recipe.size }, uMacro: { value: recipe.macro ?? 0 },
+    uDust: { value: recipe.dust }, uDustColour: { value: new THREE.Color(EARTH) },
+    uWornColour: { value: new THREE.Color(worn.to) }, uWorn: { value: new THREE.Vector2(worn.by, worn.roughness) },
+  };
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    const splice = (stage, chunk, code) => { shader[stage] = shader[stage].replace(`#include <${chunk}>`, code); };
+    splice('vertexShader', 'common', `#include <common>${SHADER.vertexStart}`);
+    splice('vertexShader', 'begin_vertex', `#include <begin_vertex>${SHADER.vertex}`);
+    splice('fragmentShader', 'clipping_planes_pars_fragment', `#include <clipping_planes_pars_fragment>${SHADER.fragmentStart}`);
+    splice('fragmentShader', 'map_fragment', SHADER.map);
+    splice('fragmentShader', 'color_fragment', `#include <color_fragment>${SHADER.flaws}`);
+    splice('fragmentShader', 'roughnessmap_fragment', 'float roughnessFactor = roughness * surface.g;');
+    splice('fragmentShader', 'metalnessmap_fragment', 'float metalnessFactor = metalness * surface.b;');
+    splice('fragmentShader', 'normal_fragment_maps', 'normal = normalize( normal + bend * normalScale.x );');
+  };
+  material.customProgramCacheKey = () => 'laid-on';
+  materials.set(key, material);
+  return material;
+}
+
+/**
+ * Marks how far each corner of a shape sticks out: 0 on a ball or anything
+ * flatter, 1 on a sharp edge. That is where things wear first.
+ */
+function markEdges(geometry) {
+  const { position, normal } = geometry.attributes;
+  const index = geometry.index?.array ?? Uint32Array.from({ length: position.count }, (_, i) => i);
+  const ids = new Map();
+  const corner = new Uint32Array(position.count);           // corners that share a place are one
+  for (let i = 0; i < position.count; i += 1) {
+    const place = `${Math.round(position.getX(i) * 2e4)},${Math.round(position.getY(i) * 2e4)},${Math.round(position.getZ(i) * 2e4)}`;
+    if (!ids.has(place)) ids.set(place, ids.size);
+    corner[i] = ids.get(place);
+  }
+  const normals = new Float32Array(ids.size * 3);
+  for (let i = 0; i < position.count; i += 1) {
+    normals[corner[i] * 3] += normal.getX(i); normals[corner[i] * 3 + 1] += normal.getY(i); normals[corner[i] * 3 + 2] += normal.getZ(i);
+  }
+  const bend = new Float32Array(ids.size);
+  const count = new Float32Array(ids.size);
+  let area = 0;
+  const [a, b, c, ab, ac] = Array.from({ length: 5 }, () => new THREE.Vector3());
+  for (let t = 0; t < index.length; t += 3) {
+    const three = [index[t], index[t + 1], index[t + 2]];
+    [a, b, c].forEach((v, k) => v.fromBufferAttribute(position, three[k]));
+    area += ab.subVectors(b, a).cross(ac.subVectors(c, a)).length() / 2;
+    for (const [from, to, i] of [[a, b, 0], [b, c, 1], [c, a, 2], [b, a, 1], [c, b, 2], [a, c, 0]]) {
+      const id = corner[three[i]];
+      const [nx, ny, nz] = normals.subarray(id * 3, id * 3 + 3);
+      const long = from.distanceToSquared(to);
+      if (long < 1e-12) continue;
+      bend[id] += 2 * (nx * (from.x - to.x) + ny * (from.y - to.y) + nz * (from.z - to.z)) / ((Math.hypot(nx, ny, nz) || 1) * long);
+      count[id] += 1;
+    }
+  }
+  const size = Math.sqrt(area / (4 * Math.PI));             // a ball of this size scores 1
+  geometry.setAttribute('edge', new THREE.BufferAttribute(
+    Float32Array.from(corner, (id) => THREE.MathUtils.smoothstep(bend[id] / (count[id] || 1) * size, 1.4, 4.5)), 1));
+  return geometry;
+}
+
+/* ------------------------------------------------------------------ *
+ *  5. GRAPHICS — the part to upgrade. There are two versions, made of the same
+ *  materials and standing in the same light:
+ *    5a. basic    — basic shapes, built here
+ *    5b. sculpted — the models from models/
  *
  *  A character may be rebuilt in any way as long as it is built from its
  *  layout() entry and returns the same rig:
@@ -155,31 +821,45 @@ function story(seconds) {
  *    head  — pivots at the neck
  *    setMouth(0..1), setEyesClosed(boolean)
  * ------------------------------------------------------------------ */
-const COLOURS = {
-  background: '#f6ecd9', ground: '#e8d9bd', meadow: '#dcdfb6',
+const SKY = '#f6ecd9';
+const SURFACES = {
+  ground: 'earth #d3bd96', meadow: 'turf #c3cb94',
   man: {
-    skin: '#eab48c', skinDark: '#d99c74', hair: '#33241f', hairLight: '#463129', beard: '#3f2c25',
-    hoodie: '#c9c8ce', sleeve: '#bbbac1', trim: '#a5a4ad', seam: '#85848e', shirt: '#fbf8f1',
-    jeans: '#33343d', jeansDark: '#292a32', shoe: '#f1ebdf', sole: '#d3c9b8', ring: '#8d929c',
+    skin: 'skin #eab48c', skinDark: 'skin #d99c74', hair: 'hair #33241f', hairLight: 'hair #463129', beard: 'hair #3f2c25',
+    hoodie: 'jersey #c9c8ce', sleeve: 'jersey #bbbac1', trim: 'rib #a5a4ad', string: 'cord #85848e', zip: 'zip', shirt: 'weave #fbf8f1',
+    jeans: 'denim #33343d', jeansDark: 'denim #292a32', shoe: 'leather #f1ebdf', sole: 'rubber #d3c9b8', ring: 'silver',
   },
   baby: {
-    skin: '#fbd9c0', skinDark: '#f3c3a6', hair: '#b98f68', hairLight: '#c9a17a', blush: '#f7b3a2',
-    top: '#fdf8ee', sleeve: '#f3ebdd', pink: '#f7bcab', pinkDark: '#eda794', trousers: '#f4b3a1', collar: '#f3c6c6',
-    sock: '#ffffff', gold: '#d79a2b',
+    skin: 'skin #fbd9c0', skinDark: 'skin #f3c3a6', hair: 'hair #b98f68', hairLight: 'hair #c9a17a', blush: 'skin #f7b3a2',
+    top: 'jersey #fdf8ee', sleeve: 'jersey #f3ebdd', pink: 'jersey #f7bcab', pinkDark: 'rib #eda794', pocket: 'jersey #eda794',
+    trousers: 'jersey #f4b3a1', collar: 'weave #f3c6c6', sock: 'rib #ffffff', gold: 'gold',
   },
-  eye: '#2b1d1a', eyeWhite: '#ffffff', mouth: '#8f3230', tongue: '#e9827c', lip: '#c9705c',
+  eye: 'iris #160c0a', eyeWhite: 'iris #ffffff', glass: 'glass', lash: 'hair #2b1d1a',
+  mouth: 'lips #8f3230', tongue: 'lips #e9827c', lip: 'lips #c9705c',
 };
 
-const materials = new Map();
-function flat(colour) {
-  if (!materials.has(colour)) materials.set(colour, new THREE.MeshBasicMaterial({ color: colour, side: THREE.DoubleSide }));
-  return materials.get(colour);
+// What each part of a sculpted model is made of, by the first word of its name.
+// Its colour comes with the model.
+const MADE_OF = {
+  face: 'skin', nose: 'skin', ear: 'skin', neck: 'skin', hand: 'skin', blush: 'skin',
+  hair: 'hair', beard: 'hair', moustache: 'hair', brow: 'hair', streak: 'hair', tuft: 'hair',
+  hoodie: 'jersey', hood: 'jersey', sleeve: 'jersey', pocket: 'jersey', jumper: 'jersey', top: 'jersey', trousers: 'jersey',
+  band: 'rib', cuff: 'rib', ankle: 'rib', sock: 'rib', shirt: 'weave', collar: 'weave', string: 'cord', lace: 'cord',
+  jeans: 'denim', turnup: 'denim', shoe: 'leather', sole: 'rubber', zip: 'zip', ring: 'silver', bracelet: 'gold',
+  blade: 'blade', stem: 'blade', leaf: 'blade', petal: 'petal', heart: 'pollen', stone: 'stone',
+  cap: 'cap', berry: 'cap', stalk: 'flesh', gills: 'flesh', spot: 'flesh', leaves: 'foliage', trunk: 'bark',
+};
+function surfaceOf(node) {
+  const substance = MADE_OF[node.name.split('_')[0]];
+  if (!substance) throw new Error(`MADE_OF does not say what "${node.name}" is made of.`);
+  return `${substance} #${node.material.color.getHexString()}`;
 }
 
-function add(parent, geometry, colour, { at = [0, 0, 0], scale = [1, 1, 1], turn = [0, 0, 0] } = {}) {
-  const mesh = new THREE.Mesh(geometry, flat(colour));
+/** The size is worked into the shape, so that a pattern is never stretched. */
+function add(parent, geometry, surface, { at = [0, 0, 0], scale = [1, 1, 1], turn = [0, 0, 0] } = {}) {
+  const mesh = new THREE.Mesh(markEdges(geometry.clone().scale(...scale)), made(surface));
+  mesh.userData.surface = surface;
   mesh.position.set(...at);
-  mesh.scale.set(...scale);
   mesh.rotation.set(...turn);
   parent.add(mesh);
   return mesh;
@@ -188,23 +868,28 @@ function add(parent, geometry, colour, { at = [0, 0, 0], scale = [1, 1, 1], turn
 const ball = new THREE.SphereGeometry(1, 32, 24);
 const UP = new THREE.Vector3(0, 1, 0);
 
+/** A clear lens over an eye: a cap 1 wide and 1 high that faces +z. */
+const dome = new THREE.SphereGeometry(1, 32, 12, 0, Math.PI * 2, 0, 0.9)
+  .translate(0, -Math.cos(0.9), 0).rotateX(Math.PI / 2)
+  .scale(1 / Math.sin(0.9), 1 / Math.sin(0.9), 1 / (1 - Math.cos(0.9)));
+
 /** A capsule whose rounded ends are centred on two points. */
-function limb(parent, from, to, radius, colour) {
+function limb(parent, from, to, radius, surface) {
   const a = new THREE.Vector3(...from);
   const along = new THREE.Vector3(...to).sub(a);
-  const mesh = add(parent, new THREE.CapsuleGeometry(radius, along.length(), 8, 20), colour);
+  const mesh = add(parent, new THREE.CapsuleGeometry(radius, along.length(), 8, 20), surface);
   mesh.position.copy(a).addScaledVector(along, 0.5);
   mesh.quaternion.setFromUnitVectors(UP, along.normalize());
   return mesh;
 }
 
 /** A ring round a limb, `part` of the way along it. */
-function band(parent, from, to, part, radius, thickness, colour) {
+function band(parent, from, to, part, radius, thickness, surface) {
   const a = new THREE.Vector3(...from);
   const b = new THREE.Vector3(...to);
-  const mesh = add(parent, new THREE.TorusGeometry(radius, thickness, 10, 28), colour);
+  const mesh = add(parent, new THREE.TorusGeometry(radius, thickness, 10, 28).rotateX(Math.PI / 2), surface);
   mesh.position.lerpVectors(a, b, part);
-  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), b.sub(a).normalize());
+  mesh.quaternion.setFromUnitVectors(UP, b.sub(a).normalize());
   return mesh;
 }
 
@@ -212,9 +897,9 @@ function band(parent, from, to, part, radius, thickness, colour) {
  * A slice of an egg between two polar angles, for hair and beards. The tilt is
  * applied before the stretch, so the slice stays parallel to the head under it.
  */
-function shell(parent, size, from, to, tilt, colour) {
+function shell(parent, size, from, to, tilt, surface) {
   const geometry = new THREE.SphereGeometry(1, 40, 24, 0, Math.PI * 2, from, to - from).rotateX(tilt);
-  return add(parent, geometry, colour, { scale: size });
+  return add(parent, geometry, surface, { scale: size });
 }
 
 /**
@@ -248,10 +933,10 @@ function onFace(mesh, surface, x, y, lift = 0) {
 }
 
 /** An arc of a thin ring: a smile when `up` is false, a closed eye when true. */
-function arc(parent, radius, thickness, colour, up) {
+function arc(parent, radius, thickness, surface, up) {
   const sweep = Math.PI * 0.72;
   const turn = (Math.PI - sweep) / 2 + (up ? 0 : Math.PI);
-  return add(parent, new THREE.TorusGeometry(radius, thickness, 8, 20, sweep), colour, { turn: [0, 0, turn] });
+  return add(parent, new THREE.TorusGeometry(radius, thickness, 8, 20, sweep), surface, { turn: [0, 0, turn] });
 }
 
 /** The part of a face that moves, shared by both characters and both versions. */
@@ -264,19 +949,19 @@ function buildExpression(head, surface, face) {
     head.add(eye);
     onFace(eye, surface, x, face.eyeY, 0.001);
     const r = face.eyeSize;
-    if (face.eyeWhite) add(eye, ball, COLOURS.eyeWhite, { scale: [r * 1.55, r * 1.05, 0.003] });
-    add(eye, ball, COLOURS.eye, { at: [0, 0, 0.002], scale: [r * 0.88, r, 0.004] });
-    add(eye, ball, COLOURS.eyeWhite, { at: [-r * 0.28, r * 0.38, 0.006], scale: [r * 0.3, r * 0.3, 0.002] });
+    if (face.eyeWhite) add(eye, ball, SURFACES.eyeWhite, { scale: [r * 1.55, r * 1.05, 0.003] });
+    add(eye, ball, SURFACES.eye, { at: [0, 0, 0.002], scale: [r * 0.88, r, 0.004] });
+    add(eye, dome, SURFACES.glass, { at: [0, 0, 0.0045], scale: [r * (face.eyeWhite ? 1.4 : 0.86), r * 0.98, r * 0.5] });
     open.push(eye);
-    closed.push(onFace(arc(head, r * 1.15, 0.0045, COLOURS.eye, true), surface, x, face.eyeY - r * 0.4, 0.003));
+    closed.push(onFace(arc(head, r * 1.15, 0.0045, SURFACES.lash, true), surface, x, face.eyeY - r * 0.4, 0.003));
   }
 
-  const smile = onFace(arc(head, face.smile, 0.0045, COLOURS.lip, false), face.mouthOn ?? surface, 0, face.mouthY + face.smile * 0.6, 0.003);
+  const smile = onFace(arc(head, face.smile, 0.0045, SURFACES.lip, false), face.mouthOn ?? surface, 0, face.mouthY + face.smile * 0.6, 0.003);
   const mouth = new THREE.Group();
   head.add(mouth);
   onFace(mouth, face.mouthOn ?? surface, 0, face.mouthY, 0.002);
-  add(mouth, ball, COLOURS.mouth, { scale: [face.smile, face.smile, 0.011] });
-  add(mouth, ball, COLOURS.tongue, { at: [0, -face.smile * 0.42, 0.007], scale: [face.smile * 0.62, face.smile * 0.4, 0.006] });
+  add(mouth, ball, SURFACES.mouth, { scale: [face.smile, face.smile, 0.011] });
+  add(mouth, ball, SURFACES.tongue, { at: [0, -face.smile * 0.42, 0.007], scale: [face.smile * 0.62, face.smile * 0.4, 0.006] });
 
   return {
     setMouth(amount) {
@@ -291,10 +976,10 @@ function buildExpression(head, surface, face) {
   };
 }
 
-/* ---------------------------- 4a. basic ---------------------------- */
+/* ---------------------------- 5a. basic ---------------------------- */
 
 function buildBasicMan(pose) {
-  const c = COLOURS.man;
+  const c = SURFACES.man;
   const root = new THREE.Group();
   root.position.set(...pose.position);
 
@@ -310,10 +995,10 @@ function buildBasicMan(pose) {
   add(root, new THREE.CapsuleGeometry(0.2, 0.2, 12, 32), c.hoodie, { at: [0, 1.17, 0], scale: [1, 1, 0.7] });
   limb(root, pose.arms.left.shoulder, pose.arms.right.shoulder, 0.066, c.hoodie);
   add(root, new THREE.CylinderGeometry(0.196, 0.192, 0.06, 32), c.trim, { at: [0, 0.905, 0], scale: [1, 1, 0.72] });
-  add(root, new THREE.BoxGeometry(0.009, 0.4, 0.006), c.seam, { at: [0, 1.12, 0.141] });
+  add(root, new THREE.BoxGeometry(0.009, 0.4, 0.006), c.zip, { at: [0, 1.12, 0.141] });
   for (const side of [-1, 1]) {
     add(root, new THREE.BoxGeometry(0.1, 0.11, 0.012), c.sleeve, { at: [side * 0.066, 1.005, 0.131], turn: [0, side * 0.24, side * 0.12] });
-    limb(root, [side * 0.045, 1.4, 0.115], [side * 0.05, 1.27, 0.143], 0.005, c.seam);
+    limb(root, [side * 0.045, 1.4, 0.115], [side * 0.05, 1.27, 0.143], 0.005, c.string);
   }
 
   // Neck, shirt and the hood lying on the shoulders
@@ -375,7 +1060,7 @@ function buildBasicMan(pose) {
 }
 
 function buildBasicBaby(pose) {
-  const c = COLOURS.baby;
+  const c = SURFACES.baby;
   const root = new THREE.Group();
   root.position.set(...pose.position);
 
@@ -393,7 +1078,7 @@ function buildBasicBaby(pose) {
   const body = { at: [0, 0.115, 0], scale: [0.112, 0.135, 0.095] };
   add(root, chest(0, Math.PI * 0.45), c.top, body);
   add(root, chest(Math.PI * 0.45, Math.PI), c.pink, body);
-  add(root, new THREE.BoxGeometry(0.08, 0.04, 0.012), c.pinkDark, { at: [0, 0.085, 0.09], turn: [0.2, 0, 0] });
+  add(root, new THREE.BoxGeometry(0.08, 0.04, 0.012), c.pocket, { at: [0, 0.085, 0.09], turn: [0.2, 0, 0] });
   add(root, new THREE.TorusGeometry(0.1, 0.014, 10, 36), c.pinkDark, { at: [0, 0.035, 0.002], turn: [Math.PI / 2, 0, 0], scale: [1, 0.86, 1] });
 
   // Arms, with the bracelet on the right wrist
@@ -450,7 +1135,7 @@ function buildBasicBaby(pose) {
   return { root, head, ...expression };
 }
 
-/* --------------------------- 4b. sculpted --------------------------- */
+/* --------------------------- 5b. sculpted --------------------------- */
 
 const MODELS = JSON.parse(document.getElementById('models').textContent);
 
@@ -460,16 +1145,30 @@ async function readModel(name) {
   return model;
 }
 
-async function loadCharacterPart(name) {
+/** `along` gives the parts whose ribs or brushing follow a limb: [from, to]. */
+async function loadCharacterPart(name, along = {}) {
   const model = await readModel(name);
   model.traverse((node) => {
-    if (node.isMesh) node.material = new THREE.MeshLambertMaterial({ color: node.material.color });
+    if (!node.isMesh) return;
+    node.material = made(surfaceOf(node));
+    if (along[node.name]) {
+      const [from, to] = along[node.name].map((point) => new THREE.Vector3(...point));
+      const lie = new THREE.Quaternion().setFromUnitVectors(UP, to.sub(from).normalize());
+      node.geometry.applyQuaternion(lie.clone().invert());
+      node.quaternion.copy(lie);
+    }
+    markEdges(node.geometry);
   });
   return model;
 }
 
 async function assemble(pose, bodyName, headName, skullHeight, face) {
-  const [body, skull] = await Promise.all([loadCharacterPart(bodyName), loadCharacterPart(headName)]);
+  const along = { bracelet: [pose.arms.right.elbow, pose.arms.right.hand] };
+  for (const side of ['left', 'right']) {
+    along[`cuff_${side}`] = [pose.arms[side].elbow, pose.arms[side].hand];
+    if (pose.legs[side].knee) along[`ankle_${side}`] = [pose.legs[side].knee, pose.legs[side].foot];
+  }
+  const [body, skull] = await Promise.all([loadCharacterPart(bodyName, along), loadCharacterPart(headName)]);
   const expression = buildExpression(skull, sculptedSurface(skull), face);
 
   const root = new THREE.Group();
@@ -489,29 +1188,64 @@ const buildSculptedBaby = (pose) => assemble(pose, 'babyBody', 'babyHead', 0.115
   eyeX: 0.05, eyeY: 0.004, eyeSize: 0.0215, eyeWhite: false, mouthY: -0.058, smile: 0.016,
 });
 
-/** Only the sculpted materials answer to light, so the basic version stays flat. */
+/* --------------------------- both versions --------------------------- */
+
+const LAMP = [-2.6, 3.2, 2.6];
+
+/** A soft ambient, and one soft lamp from the side so that the relief shows. */
 function buildLights() {
-  const lamp = new THREE.DirectionalLight('#fff6e8', 1.35);
-  lamp.position.set(-1.6, 3, 3);
-  return [new THREE.HemisphereLight('#ffffff', '#ecd2c0', 2.35), lamp];
+  const lamp = new THREE.DirectionalLight('#fff3e0', 2.3);
+  lamp.position.set(...LAMP);
+  return [new THREE.HemisphereLight('#fffaf4', '#d9c3b2', 1.95), lamp];
 }
 
-/* --------------------------- both versions --------------------------- */
+/**
+ * What metal and glass reflect: a small painted copy of the place, with sky,
+ * trees, grass and a lamp where the real one hangs.
+ */
+function buildMirror(renderer) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512; canvas.height = 256;
+  const c = canvas.getContext('2d');
+  const wash = c.createLinearGradient(0, 0, 0, 256);
+  for (const [at, colour] of [[0, '#cfdbe6'], [0.35, '#f6ecd9'], [0.49, '#fff4dc'], [0.51, '#59663a'], [0.75, '#3a4326'], [1, '#54462f']]) wash.addColorStop(at, colour);
+  c.fillStyle = wash; c.fillRect(0, 0, 512, 256);
+  const random = seededRandom(SEED);
+  for (let i = 0; i < 46; i += 1) {
+    const [x, r] = [(i / 46) * 512, 12 + random() * 14];
+    c.fillStyle = ['#26301c', '#35422a', '#1e2716'][i % 3];
+    c.beginPath(); c.ellipse(x, 112 - r * 0.6, r, r * 1.05, 0, 0, 7); c.fill();
+    c.fillStyle = '#241a13'; c.fillRect(x - 1.5, 108, 3, 24);
+  }
+  const painting = new THREE.CanvasTexture(canvas);
+  painting.colorSpace = THREE.SRGBColorSpace;
+
+  const place = new THREE.Scene();
+  place.add(new THREE.Mesh(new THREE.SphereGeometry(10, 48, 24), new THREE.MeshBasicMaterial({ map: painting, side: THREE.BackSide })));
+  const lamp = new THREE.Mesh(new THREE.SphereGeometry(1.5, 24, 16), new THREE.MeshBasicMaterial({ color: new THREE.Color(14, 13, 11) }));
+  lamp.position.set(...LAMP).setLength(7);
+  place.add(lamp);
+
+  const maker = new THREE.PMREMGenerator(renderer);
+  const { texture } = maker.fromScene(place, 0.01);
+  maker.dispose();
+  return texture;
+}
 
 function buildSet() {
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(COLOURS.background);
-  add(scene, new THREE.CylinderGeometry(1.1, 1.1, 0.04, 72), COLOURS.ground, { at: [0, -0.02, 0] });
-  add(scene, new THREE.CircleGeometry(MEADOW.radius, 96), COLOURS.meadow, { at: [0, MEADOW.level, 0], turn: [-Math.PI / 2, 0, 0] });
+  scene.background = new THREE.Color(SKY);
+  add(scene, new THREE.CylinderGeometry(1.1, 1.1, 0.04, 72), SURFACES.ground, { at: [0, -0.02, 0] });
+  add(scene, new THREE.CircleGeometry(MEADOW.radius, 96), SURFACES.meadow, { at: [0, MEADOW.level, 0], turn: [-Math.PI / 2, 0, 0] });
   return scene;
 }
 
 /* ------------------------------------------------------------------ *
- *  5. SURROUNDINGS — a meadow of six kinds of things, thousands of copies.
+ *  6. SURROUNDINGS — a meadow of six kinds of things, thousands of copies.
  *
  *  scatter() decides once where every copy goes; both versions stand on that
  *  same list, so all that differs between them is the shape of the things.
- *  Each kind is one InstancedMesh, in flat unlit colours in both versions.
+ *  Each kind is one InstancedMesh, with one material for each substance in it.
  * ------------------------------------------------------------------ */
 const SEED = 20260;
 const MEADOW = { radius: 26, level: -0.02 };
@@ -618,11 +1352,10 @@ function scatter() {
 /** One InstancedMesh for each kind, all in one group. */
 function plant(placed, shapes) {
   const surroundings = new THREE.Group();
-  const paint = new THREE.MeshBasicMaterial({ vertexColors: true });
   const stand = new THREE.Object3D();
   const colour = new THREE.Color();
   for (const [name, copies] of Object.entries(placed)) {
-    const mesh = new THREE.InstancedMesh(shapes[name], paint, copies.length);
+    const mesh = new THREE.InstancedMesh(shapes[name].geometry, shapes[name].materials, copies.length);
     mesh.name = name;
     copies.forEach(({ x, z, size, stretch, turn, tilt, shade, warmth }, i) => {
       stand.position.set(x, MEADOW.level, z);
@@ -638,25 +1371,31 @@ function plant(placed, shapes) {
 }
 
 /**
- * Melts a small model into the one geometry an InstancedMesh can draw, with
- * each piece's flat colour kept on its corners.
+ * Melts a small model into the one geometry an InstancedMesh can draw. Pieces of
+ * the same substance share a material, and keep their colour on their corners.
  */
 function melt(model) {
   model.updateMatrixWorld(true);
-  const pieces = [];
+  const bySubstance = new Map();
   model.traverse((node) => {
     if (!node.isMesh) return;
+    const [substance, colour] = (node.userData.surface ?? surfaceOf(node)).split(' ');
     const piece = new THREE.BufferGeometry();
     piece.setIndex(node.geometry.index);
-    piece.setAttribute('position', node.geometry.attributes.position.clone());
+    for (const name of ['position', 'normal']) piece.setAttribute(name, node.geometry.attributes[name].clone());
     piece.applyMatrix4(node.matrixWorld);
-    const { r, g, b } = node.material.color;
+    markEdges(piece);
+    const { r, g, b } = new THREE.Color(colour);
     const colours = new Float32Array(piece.attributes.position.count * 3);
     for (let i = 0; i < colours.length; i += 3) colours.set([r, g, b], i);
     piece.setAttribute('color', new THREE.BufferAttribute(colours, 3));
-    pieces.push(piece);
+    if (!bySubstance.has(substance)) bySubstance.set(substance, []);
+    bySubstance.get(substance).push(piece);
   });
-  return mergeGeometries(pieces);
+  return {
+    geometry: mergeGeometries([...bySubstance.values()].map((pieces) => mergeGeometries(pieces)), true),
+    materials: [...bySubstance.keys()].map((substance) => made(substance, true)),
+  };
 }
 
 /** The six things in basic shapes, standing on y = 0. */
@@ -673,35 +1412,35 @@ function buildBasicShapes() {
   return {
     grass: shape((g) => {
       for (const [x, z, height, lean] of [[0, 0, 0.17, 0], [0.025, 0.01, 0.13, -0.35], [-0.025, 0.005, 0.14, 0.32], [0.004, -0.022, 0.12, 0.1]]) {
-        add(g, cone, lean ? '#b7c783' : '#a3b56f', { at: [x, height / 2, z], scale: [0.011, height, 0.011], turn: [z * 12, 0, lean] });
+        add(g, cone, lean ? 'blade #b7c783' : 'blade #a3b56f', { at: [x, height / 2, z], scale: [0.011, height, 0.011], turn: [z * 12, 0, lean] });
       }
     }),
     flower: shape((g) => {
-      add(g, post, '#93a764', { at: [0, 0.095, 0], scale: [0.0045, 0.19, 0.0045] });
+      add(g, post, 'blade #93a764', { at: [0, 0.095, 0], scale: [0.0045, 0.19, 0.0045] });
       for (let i = 0; i < 5; i += 1) {
         const angle = (i / 5) * Math.PI * 2;
-        add(g, small, '#f0a99a', { at: [Math.cos(angle) * 0.027, 0.195, Math.sin(angle) * 0.027], scale: [0.021, 0.008, 0.021] });
+        add(g, small, 'petal #f0a99a', { at: [Math.cos(angle) * 0.027, 0.195, Math.sin(angle) * 0.027], scale: [0.021, 0.008, 0.021] });
       }
-      add(g, small, '#f2cb72', { at: [0, 0.2, 0], scale: [0.014, 0.01, 0.014] });
+      add(g, small, 'pollen #f2cb72', { at: [0, 0.2, 0], scale: [0.014, 0.01, 0.014] });
     }),
-    pebble: shape((g) => add(g, small, '#cfc3ad', { at: [0, 0.018, 0], scale: [0.058, 0.032, 0.044] })),
+    pebble: shape((g) => add(g, small, 'stone #cfc3ad', { at: [0, 0.018, 0], scale: [0.058, 0.032, 0.044] })),
     mushroom: shape((g) => {
-      add(g, post, '#f4ead6', { at: [0, 0.04, 0], scale: [0.018, 0.08, 0.018] });
-      add(g, new THREE.SphereGeometry(0.056, 14, 7, 0, Math.PI * 2, 0, Math.PI / 2), '#d98873', { at: [0, 0.07, 0], scale: [1, 0.9, 1] });
+      add(g, post, 'flesh #f4ead6', { at: [0, 0.04, 0], scale: [0.018, 0.08, 0.018] });
+      add(g, new THREE.SphereGeometry(0.056, 14, 7, 0, Math.PI * 2, 0, Math.PI / 2), 'cap #d98873', { at: [0, 0.07, 0], scale: [1, 0.9, 1] });
       for (const [x, y, z] of [[0.028, 0.111, 0.014], [-0.02, 0.112, 0.024], [-0.012, 0.114, -0.026], [0.038, 0.1, -0.022]]) {
-        add(g, small, '#fbf1e0', { at: [x, y, z], scale: [0.009, 0.006, 0.009] });
+        add(g, small, 'flesh #fbf1e0', { at: [x, y, z], scale: [0.009, 0.006, 0.009] });
       }
     }),
     bush: shape((g) => {
-      add(g, round, '#a9ba84', { at: [0, 0.26, 0], scale: [0.36, 0.3, 0.32] });
-      add(g, round, '#95a772', { at: [-0.27, 0.19, 0.05], scale: [0.23, 0.2, 0.23] });
-      add(g, round, '#bdcb98', { at: [0.26, 0.21, 0.04], scale: [0.24, 0.22, 0.23] });
+      add(g, round, 'foliage #a9ba84', { at: [0, 0.26, 0], scale: [0.36, 0.3, 0.32] });
+      add(g, round, 'foliage #95a772', { at: [-0.27, 0.19, 0.05], scale: [0.23, 0.2, 0.23] });
+      add(g, round, 'foliage #bdcb98', { at: [0.26, 0.21, 0.04], scale: [0.24, 0.22, 0.23] });
     }),
     tree: shape((g) => {
-      add(g, new THREE.CylinderGeometry(0.08, 0.13, 1.6, 9), '#c2a588', { at: [0, 0.8, 0] });
-      add(g, round, '#c0cc9e', { at: [0, 2.1, 0], scale: [0.8, 0.72, 0.8] });
-      add(g, round, '#adbb8b', { at: [-0.52, 1.85, 0.08], scale: [0.5, 0.44, 0.5] });
-      add(g, round, '#d0d9b1', { at: [0.42, 2.4, 0.05], scale: [0.5, 0.45, 0.5] });
+      add(g, new THREE.CylinderGeometry(0.08, 0.13, 1.6, 9), 'bark #c2a588', { at: [0, 0.8, 0] });
+      add(g, round, 'foliage #c0cc9e', { at: [0, 2.1, 0], scale: [0.8, 0.72, 0.8] });
+      add(g, round, 'foliage #adbb8b', { at: [-0.52, 1.85, 0.08], scale: [0.5, 0.44, 0.5] });
+      add(g, round, 'foliage #d0d9b1', { at: [0.42, 2.4, 0.05], scale: [0.5, 0.45, 0.5] });
     }),
   };
 }
@@ -714,7 +1453,7 @@ async function loadSculptedShapes() {
 }
 
 /* ------------------------------------------------------------------ *
- *  6. ACTING — moves the rigs between the two poses in layout().
+ *  7. ACTING — moves the rigs between the two poses in layout().
  * ------------------------------------------------------------------ */
 function act(rigs, places, seconds, { line, cuddle }) {
   const { lerp } = THREE.MathUtils;
@@ -737,7 +1476,7 @@ function act(rigs, places, seconds, { line, cuddle }) {
 }
 
 /* ------------------------------------------------------------------ *
- *  7. WORDS — the speech bubble, and the browser's own voice.
+ *  8. WORDS — the speech bubble, and the browser's own voice.
  * ------------------------------------------------------------------ */
 const bubble = document.getElementById('bubble');
 const anchor = new THREE.Vector3();
@@ -788,13 +1527,14 @@ function speakOnce(line) {
 }
 
 /* ------------------------------------------------------------------ *
- *  8. RUN
+ *  9. RUN
  * ------------------------------------------------------------------ */
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 document.body.prepend(renderer.domElement);
 
 const places = layout();
+meadowMirror = buildMirror(renderer);
 const scene = buildSet();
 const placed = scatter();
 const [sculptedMan, sculptedBaby, sculptedShapes] = await Promise.all([
