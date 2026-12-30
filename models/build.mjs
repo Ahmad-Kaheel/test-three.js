@@ -1,4 +1,4 @@
-// Sculpts the characters and the meadow with Sculta and writes them into
+// Sculpts the characters, the meadow and the lamps with Sculta and writes them into
 // ../index.html. `npm run build` does every model; `npm run build -- manHead tree`
 // does the ones it is given.
 import { execFile } from 'node:child_process';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { babyBody, babyHead } from './baby.mjs';
 import { manBody, manHead } from './man.mjs';
+import * as lamps from './lamps.mjs';
 import * as meadow from './meadow.mjs';
 
 const run = promisify(execFile);
@@ -25,7 +26,7 @@ if (!source || !SLOT.test(page)) throw new Error('index.html has no layout() fun
 const { man, baby } = new Function(`${source} return layout();`)();
 
 const all = { manHead: manHead(), manBody: manBody(man), babyHead: babyHead(), babyBody: babyBody(baby) };
-for (const [name, sculpt] of Object.entries(meadow)) all[name] = sculpt();
+for (const [name, sculpt] of Object.entries({ ...meadow, ...lamps })) all[name] = sculpt();
 const wanted = process.argv.slice(2);
 const unknown = wanted.filter((name) => !(name in all));
 if (unknown.length) throw new Error(`No model called ${unknown.join(', ')}. There are: ${Object.keys(all).join(', ')}.`);

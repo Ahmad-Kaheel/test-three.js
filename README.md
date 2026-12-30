@@ -1,13 +1,14 @@
 # Malakanas
 
 A small Three.js scene: a baby says "Malak", a man says "Anas", then they say
-"Malakanas" together, cheek to cheek, in a meadow, while the camera circles them.
+"Malakanas" together, cheek to cheek, in a meadow at night, by the light of lanterns and candles, while
+the camera circles them.
 
 Open `index.html` in a browser. It needs the internet, because Three.js is
 loaded from a CDN. The button at the bottom left switches between the sculpted
 version and the one made of basic shapes. Everything in the meadow stands in the
-same place in both, and both are made of the same materials, so the two can be
-compared.
+same place in both, and both are made of the same materials and stand in the same light, so
+the two can be compared.
 
 ## Changing it
 
@@ -18,13 +19,17 @@ compared.
 | what is said, and when | `LINES` and `CUDDLE` in `index.html` |
 | what a surface is made of | `SURFACES` (basic) and `MADE_OF` (sculpted) in `index.html` |
 | how a material looks, and its flaws | `SUBSTANCES` in `index.html` |
-| the light | `buildLights()` in `index.html` |
+| the lamps: where they are, how strong, which one casts shadows | `LAMPS` in `index.html` |
+| the moonlight, the night's colours and the low blue ambient | `MOON`, `NIGHT` and `buildLights()` in `index.html` |
+| how the flames flicker | `flicker()` in `index.html` |
+| the bloom and the exposure | section 10 of `index.html` |
 | the basic characters | section 5a of `index.html` |
 | the sculpted characters | `models/man.mjs` and `models/baby.mjs`, then build |
 | how many trees, flowers and so on, how big and how far out | `KINDS` in `index.html` |
 | where they all stand | `SEED` in `index.html`: another number, another meadow |
 | the meadow's basic shapes | `buildBasicShapes()` in `index.html` |
 | the meadow's sculpted shapes | `models/meadow.mjs`, then build |
+| the lanterns and jars | `basicLamps` in `index.html`, and `models/lamps.mjs`, then build |
 
 The sculpted models are made with [Sculta](https://github.com/wrong-nebula/sculta)
 (Node.js 18 or newer):
@@ -34,7 +39,8 @@ cd models
 npm install
 npm run build                    # every model, about 20 seconds
 npm run build -- manHead tree    # or some: manHead, manBody, babyHead, babyBody,
-                                 # grass, flower, pebble, mushroom, bush, tree
+                                 # grass, flower, pebble, mushroom, bush, tree,
+                                 # lantern, jar
 ```
 
 The build writes the models into `index.html`, so the page stays a single file.
@@ -59,5 +65,17 @@ life so that the camera can see them.
 The shapes have no UVs: a shader lays each texture on from three sides, using
 the position on the shape. That is why a new shape needs no unwrapping.
 
-Metal and glass reflect a small scene painted in `buildMirror()`. There are no
-shadows and there is no post-processing.
+Metal and glass reflect a small night scene painted in `buildMirror()`, with a
+light in it for every lamp and for the moon.
+
+## The light
+
+Four lanterns hang above their heads and two candle jars stand by their feet, so
+that no lamp can hide a face as the camera goes round. Each is a point light that
+fades with the square of the distance and flickers in its own way. The lantern in
+front casts shadows, from everything within `NEAR` metres. A lamp moved to the
+height of a face will cover it from some angle.
+
+The moonlight comes through a gap in the leaves, painted in `paintOpening()`, and
+lands behind them. Bloom starts at a brightness that only flames, and glints of
+them, reach. The picture then goes through the ACES filmic curve.
