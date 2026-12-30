@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Malakanas</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #f6ecd9; }
+  body { font-family: ui-rounded, "Arial Rounded MT Bold", "Nunito", system-ui, sans-serif; color: #4a332b; }
+  canvas { display: block; }
+
+  #bubble {
+    position: fixed; left: 0; top: 0;
+    padding: .3em .8em .35em; border-radius: 1em;
+    font-size: clamp(22px, 4.2vmin, 40px); font-weight: 700; white-space: nowrap;
+    background: #fffdf8; border: 3px solid var(--edge);
+    visibility: hidden; pointer-events: none;
+  }
+  #bubble::after {
+    content: ""; position: absolute; left: 50%; bottom: -10px;
+    width: 14px; height: 14px; background: inherit;
+    border: solid var(--edge); border-width: 0 3px 3px 0;
+    transform: translateX(-50%) rotate(45deg);
+  }
+
+  #sound {
+    position: fixed; right: 16px; bottom: 16px;
+    padding: .6em 1.1em; border: 0; border-radius: 2em;
+    font: inherit; font-size: 16px; color: #fffdf8; background: #4a332b; cursor: pointer;
+  }
+  #sound:focus-visible { outline: 3px solid #f0a99a; outline-offset: 2px; }
+
+  #status { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; }
+  [hidden] { display: none !important; }
+</style>
+<script type="importmap">
+  { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<p id="status">Loading…</p>
+<div id="bubble" role="status"></div>
+<button id="sound" type="button" aria-pressed="false" hidden>Turn sound on</button>
+
+<script type="module" onerror="document.getElementById('status').textContent = 'Three.js could not be loaded. Check the internet connection and reload the page.'">
+import * as THREE from 'three';
+
+/* ------------------------------------------------------------------ *
+ *  1. LAYOUT — who is where, and in what pose. No graphics in here.
+ *
+ *  Units are metres, +y is up, and both characters face +z.
+ *  Limb points are relative to their own character, and left/right are the
+ *  character's own: left is +x, right is -x.
+ * ------------------------------------------------------------------ */
+function layout() {
+  return {
+    man: {
+      position: [0, 0, 0],
+      neck: [0, 1.46, 0.03],
+      arms: {
+        // The left arm carries the baby: its forearm runs under the seat.
+        left:  { shoulder: [0.18, 1.35, -0.03],  elbow: [0.35, 1.09, -0.07], hand: [0.25, 1.12, 0.24] },
+        right: { shoulder: [-0.18, 1.35, 0],     elbow: [-0.29, 1.08, -0.02], hand: [-0.28, 0.85, 0.07] },
+      },
+      legs: {
+        left:  { hip: [0.095, 0.84, 0],  foot: [0.12, 0.09, 0] },
+        right: { hip: [-0.095, 0.84, 0], foot: [-0.12, 0.09, 0] },
+      },
+    },
+    baby: {
+      position: [0.335, 1.235, 0.05],     // the seat, on the man's forearm
+      neck: [0, 0.235, 0],
+      arms: {
+        left:  { shoulder: [0.085, 0.19, 0],  elbow: [0.16, 0.11, 0.03],  hand: [0.15, 0.09, 0.12] },
+        right: { shoulder: [-0.085, 0.19, 0.02], elbow: [-0.13, 0.12, 0.1], hand: [-0.07, 0.11, 0.17] },
+      },
+      legs: {
+        left:  { hip: [0.055, 0, 0.02],  knee: [0.085, -0.035, 0.13], foot: [0.09, -0.19, 0.15] },
+        right: { hip: [-0.055, 0, 0.02], knee: [-0.05, -0.035, 0.14], foot: [-0.05, -0.19, 0.17] },
+      },
+    },
+    // Radians. A lean is about z, positive towards the man's right (-x); a turn
+    // is about y, positive towards his left (+x). The baby leans from the seat
+    // while its head stays level, and both faces turn a little inwards: that is
+    // what makes the cheeks meet, and not the tops of the heads or the ears.
+    apart:    { manLean: 0.03,  manTurn: 0.1,  babyLean: -0.1, babyHeadLean: 0.06, babyTurn: -0.1 },
+    together: { manLean: -0.07, manTurn: 0.22, babyLean: 0.3, babyHeadLean: -0.35, babyTurn: -0.6 },
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ *  2. CAMERA PATH — one slow circle, for ever. No graphics in here.
+ *
+ *  Pure: the same `seconds` always gives the same view. The circle passes the
+ *  front, close and slowly, at FRONT_AT, which is when the lines are said; it
+ *  is wide and a little quicker round the back.
+ * ------------------------------------------------------------------ */
+const LOOP_SECONDS = 32;
+const FRONT_AT = 6;
+
+function cameraPath(seconds) {
+  const turn = ((seconds - FRONT_AT) / LOOP_SECONDS) * Math.PI * 2;
+  const angle = -(turn - 0.45 * Math.sin(turn));
+  const away = (1 - Math.cos(turn)) / 2;          // 0 in front, 1 behind
+
+  const radius = THREE.MathUtils.lerp(2.5, 5, away);
+  const height = THREE.MathUtils.lerp(1.6, 1.9, away);
+  return {
+    position: [0.13 + Math.sin(angle) * radius, height, Math.cos(angle) * radius],
+    target: [0.13, THREE.MathUtils.lerp(1.42, 0.92, away), 0],
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ *  3. STORY — what is said, by whom and when (seconds into the loop).
+ * ------------------------------------------------------------------ */
+const LINES = [
+  { text: 'Malak',     by: ['baby'],        from: 1.2, to: 2.8, edge: '#f0a99a', voice: { pitch: 1.9, rate: 0.85 } },
+  { text: 'Anas',      by: ['man'],         from: 3.6, to: 5.2, edge: '#9b9aa3', voice: { pitch: 0.8, rate: 0.85 } },
+  { text: 'Malakanas', by: ['baby', 'man'], from: 6.4, to: 9.4, edge: '#c9913f', voice: { pitch: 1.3, rate: 0.75 } },
+];
+const CUDDLE = { from: 5.4, to: 6.3, until: 27, back: 28.5 };
+
+function story(seconds) {
+  const t = seconds % LOOP_SECONDS;
+  const { smoothstep } = THREE.MathUtils;
+  return {
+    line: LINES.find((line) => t >= line.from && t < line.to) ?? null,
+    cuddle: smoothstep(t, CUDDLE.from, CUDDLE.to) - smoothstep(t, CUDDLE.until, CUDDLE.back),
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ *  4. GRAPHICS — flat colours and basic shapes. This is the part to upgrade.
+ *
+ *  A character may be rebuilt in any way as long as it is built from its
+ *  layout() entry and returns the same rig:
+ *    root  — pivots at the character's position
+ *    head  — pivots at the neck
+ *    setMouth(0..1), setEyesClosed(boolean)
+ * ------------------------------------------------------------------ */
+const COLOURS = {
+  background: '#f6ecd9', ground: '#e8d9bd',
+  man: {
+    skin: '#eab48c', skinDark: '#d99c74', hair: '#33241f', hairLight: '#463129', beard: '#3f2c25',
+    hoodie: '#c9c8ce', sleeve: '#bbbac1', trim: '#a5a4ad', seam: '#85848e', shirt: '#fbf8f1',
+    jeans: '#33343d', jeansDark: '#292a32', shoe: '#f1ebdf', sole: '#d3c9b8', ring: '#8d929c',
+  },
+  baby: {
+    skin: '#fbd9c0', skinDark: '#f3c3a6', hair: '#b98f68', hairLight: '#c9a17a', blush: '#f7b3a2',
+    top: '#fdf8ee', sleeve: '#f3ebdd', pink: '#f7bcab', pinkDark: '#eda794', trousers: '#f4b3a1', collar: '#f3c6c6',
+    sock: '#ffffff', gold: '#d79a2b',
+  },
+  eye: '#2b1d1a', eyeWhite: '#ffffff', mouth: '#8f3230', tongue: '#e9827c', lip: '#c9705c',
+};
+
+const materials = new Map();
+function flat(colour) {
+  if (!materials.has(colour)) materials.set(colour, new THREE.MeshBasicMaterial({ color: colour, side: THREE.DoubleSide }));
+  return materials.get(colour);
+}
+
+function add(parent, geometry, colour, { at = [0, 0, 0], scale = [1, 1, 1], turn = [0, 0, 0] } = {}) {
+  const mesh = new THREE.Mesh(geometry, flat(colour));
+  mesh.position.set(...at);
+  mesh.scale.set(...scale);
+  mesh.rotation.set(...turn);
+  parent.add(mesh);
+  return mesh;
+}
+
+const ball = new THREE.SphereGeometry(1, 32, 24);
+const UP = new THREE.Vector3(0, 1, 0);
+
+/** A capsule whose rounded ends are centred on two points. */
+function limb(parent, from, to, radius, colour) {
+  const a = new THREE.Vector3(...from);
+  const along = new THREE.Vector3(...to).sub(a);
+  const mesh = add(parent, new THREE.CapsuleGeometry(radius, along.length(), 8, 20), colour);
+  mesh.position.copy(a).addScaledVector(along, 0.5);
+  mesh.quaternion.setFromUnitVectors(UP, along.normalize());
+  return mesh;
+}
+
+/** A ring round a limb, `part` of the way along it. */
+function band(parent, from, to, part, radius, thickness, colour) {
+  const a = new THREE.Vector3(...from);
+  const b = new THREE.Vector3(...to);
+  const mesh = add(parent, new THREE.TorusGeometry(radius, thickness, 10, 28), colour);
+  mesh.position.lerpVectors(a, b, part);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), b.sub(a).normalize());
+  return mesh;
+}
+
+/**
+ * A slice of an egg between two polar angles, for hair and beards. The tilt is
+ * applied before the stretch, so the slice stays parallel to the head under it.
+ */
+function shell(parent, size, from, to, tilt, colour) {
+  const geometry = new THREE.SphereGeometry(1, 40, 24, 0, Math.PI * 2, from, to - from).rotateX(tilt);
+  return add(parent, geometry, colour, { scale: size });
+}
+
+/** Lays a mesh on the front of an egg-shaped head, facing outwards. */
+function onFace(mesh, [rx, ry, rz], x, y, lift = 0) {
+  const z = rz * Math.sqrt(1 - (x / rx) ** 2 - (y / ry) ** 2);
+  const normal = new THREE.Vector3(x / rx ** 2, y / ry ** 2, z / rz ** 2).normalize();
+  const roll = mesh.rotation.z;
+  mesh.position.set(x, y, z).addScaledVector(normal, lift);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal);
+  mesh.rotateZ(roll);
+  return mesh;
+}
+
+/** An arc of a thin ring: a smile when `up` is false, a closed eye when true. */
+function arc(parent, radius, thickness, colour, up) {
+  const sweep = Math.PI * 0.72;
+  const turn = (Math.PI - sweep) / 2 + (up ? 0 : Math.PI);
+  return add(parent, new THREE.TorusGeometry(radius, thickness, 8, 20, sweep), colour, { turn: [0, 0, turn] });
+}
+
+/** The part of a face that moves, shared by both characters. */
+function buildExpression(head, size, face) {
+  const open = [];
+  const closed = [];
+  for (const side of [-1, 1]) {
+    const x = side * face.eyeX;
+    const eye = new THREE.Group();
+    head.add(eye);
+    onFace(eye, size, x, face.eyeY, 0.001);
+    const r = face.eyeSize;
+    if (face.eyeWhite) add(eye, ball, COLOURS.eyeWhite, { scale: [r * 1.55, r * 1.05, 0.003] });
+    add(eye, ball, COLOURS.eye, { at: [0, 0, 0.002], scale: [r * 0.88, r, 0.004] });
+    add(eye, ball, COLOURS.eyeWhite, { at: [-r * 0.28, r * 0.38, 0.006], scale: [r * 0.3, r * 0.3, 0.002] });
+    open.push(eye);
+    closed.push(onFace(arc(head, r * 1.15, 0.0045, COLOURS.eye, true), size, x, face.eyeY - r * 0.4, 0.003));
+  }
+
+  const smile = onFace(arc(head, face.smile, 0.0045, face.lip, false), face.mouthOn, 0, face.mouthY + face.smile * 0.6, 0.003);
+  const mouth = new THREE.Group();
+  head.add(mouth);
+  onFace(mouth, face.mouthOn, 0, face.mouthY, 0.002);
+  add(mouth, ball, COLOURS.mouth, { scale: [face.smile, face.smile, 0.011] });
+  add(mouth, ball, COLOURS.tongue, { at: [0, -face.smile * 0.42, 0.007], scale: [face.smile * 0.62, face.smile * 0.4, 0.006] });
+
+  return {
+    setMouth(amount) {
+      mouth.visible = amount > 0.08;
+      smile.visible = !mouth.visible;
+      mouth.scale.set(1.1 - amount * 0.25, Math.max(amount, 0.08), 1);
+    },
+    setEyesClosed(shut) {
+      for (const eye of open) eye.visible = !shut;
+      for (const eye of closed) eye.visible = shut;
+    },
+  };
+}
+
+function buildMan(pose) {
+  const c = COLOURS.man;
+  const root = new THREE.Group();
+  root.position.set(...pose.position);
+
+  // Legs and shoes
+  add(root, ball, c.jeans, { at: [0, 0.86, 0], scale: [0.185, 0.11, 0.125] });
+  for (const [side, { hip, foot }] of Object.entries(pose.legs)) {
+    limb(root, hip, foot, 0.082, side === 'left' ? c.jeans : c.jeansDark);
+    add(root, ball, c.shoe, { at: [foot[0], 0.055, 0.045], scale: [0.072, 0.055, 0.135] });
+    add(root, new THREE.CylinderGeometry(1, 1, 0.025, 28), c.sole, { at: [foot[0], 0.0125, 0.045], scale: [0.076, 1, 0.14] });
+  }
+
+  // Hoodie, zip, pocket and drawstrings
+  add(root, new THREE.CapsuleGeometry(0.2, 0.2, 12, 32), c.hoodie, { at: [0, 1.17, 0], scale: [1, 1, 0.7] });
+  limb(root, pose.arms.left.shoulder, pose.arms.right.shoulder, 0.066, c.hoodie);
+  add(root, new THREE.CylinderGeometry(0.196, 0.192, 0.06, 32), c.trim, { at: [0, 0.905, 0], scale: [1, 1, 0.72] });
+  add(root, new THREE.BoxGeometry(0.009, 0.4, 0.006), c.seam, { at: [0, 1.12, 0.141] });
+  for (const side of [-1, 1]) {
+    add(root, new THREE.BoxGeometry(0.1, 0.11, 0.012), c.sleeve, { at: [side * 0.066, 1.005, 0.131], turn: [0, side * 0.24, side * 0.12] });
+    limb(root, [side * 0.045, 1.4, 0.115], [side * 0.05, 1.27, 0.143], 0.005, c.seam);
+  }
+
+  // Neck, shirt and the hood lying on the shoulders
+  limb(root, [0, 1.4, 0.01], [0, 1.52, 0.02], 0.062, c.skinDark);
+  add(root, ball, c.shirt, { at: [0, 1.41, 0.062], scale: [0.052, 0.05, 0.052] });
+  add(root, new THREE.TorusGeometry(0.095, 0.037, 14, 32), c.trim, { at: [0, 1.415, -0.005], turn: [Math.PI / 2 + 0.22, 0, 0], scale: [1.1, 1, 1] });
+  add(root, ball, c.sleeve, { at: [0, 1.36, -0.12], scale: [0.13, 0.11, 0.06] });
+
+  // Arms
+  for (const { shoulder, elbow, hand } of Object.values(pose.arms)) {
+    limb(root, shoulder, elbow, 0.062, c.sleeve);
+    limb(root, elbow, new THREE.Vector3(...elbow).lerp(new THREE.Vector3(...hand), 0.78).toArray(), 0.055, c.sleeve);
+    band(root, elbow, hand, 0.86, 0.04, 0.016, c.trim);
+    limb(root, new THREE.Vector3(...elbow).lerp(new THREE.Vector3(...hand), 0.85).toArray(), hand, 0.036, c.skin);
+  }
+  // The free hand hangs, and wears the ring
+  const { hand } = pose.arms.right;
+  for (const [x, z] of [[-0.018, 0.012], [0, 0.018], [0.018, 0.012]]) {
+    limb(root, [hand[0] + x, hand[1] - 0.02, hand[2] + z], [hand[0] + x, hand[1] - 0.065, hand[2] + z], 0.012, c.skin);
+  }
+  band(root, [hand[0], hand[1] - 0.02, hand[2] + 0.018], [hand[0], hand[1] - 0.065, hand[2] + 0.018], 0.6, 0.0125, 0.004, c.ring);
+
+  // Head
+  const head = new THREE.Group();
+  head.position.set(...pose.neck);
+  root.add(head);
+  const skull = new THREE.Group();
+  skull.position.y = 0.175;
+  head.add(skull);
+  const size = [0.128, 0.165, 0.138];
+  const beardSize = size.map((r) => r * 1.045);
+  add(skull, ball, c.skin, { scale: size });
+  shell(skull, beardSize, Math.PI * 0.53, Math.PI, 0.25, c.beard);
+  shell(skull, size.map((r) => r * 1.07), 0, Math.PI * 0.5, -0.62, c.hair);
+  // Curls along the front and over the top
+  for (let i = 0; i < 9; i += 1) {
+    const across = (i - 4) / 4;
+    add(skull, ball, i % 2 ? c.hairLight : c.hair, {
+      at: [across * 0.105, 0.148 - across ** 2 * 0.045, 0.062 - across ** 2 * 0.025],
+      scale: [0.036, 0.034, 0.04],
+    });
+    if (i % 2 === 0) add(skull, ball, c.hairLight, { at: [across * 0.085, 0.162 - across ** 2 * 0.035, -0.01], scale: [0.04, 0.028, 0.045] });
+  }
+  for (const side of [-1, 1]) {
+    add(skull, ball, c.skinDark, { at: [side * 0.13, -0.005, -0.005], scale: [0.017, 0.034, 0.024] });
+    const brow = add(skull, new THREE.CapsuleGeometry(0.0075, 0.04, 6, 12), c.hair, { turn: [0, 0, Math.PI / 2 - side * 0.12] });
+    onFace(brow, size, side * 0.05, 0.05, 0.003);
+    const moustache = add(skull, new THREE.CapsuleGeometry(0.0095, 0.036, 6, 12), c.beard, { turn: [0, 0, Math.PI / 2 + side * 0.3] });
+    onFace(moustache, size, side * 0.022, -0.056, 0.006);
+  }
+  add(skull, ball, c.skinDark, { at: [0, -0.014, 0.142], scale: [0.017, 0.028, 0.021] });
+
+  const expression = buildExpression(skull, size, {
+    eyeX: 0.05, eyeY: 0.016, eyeSize: 0.0145, eyeWhite: true,
+    mouthOn: beardSize, mouthY: -0.082, smile: 0.027, lip: COLOURS.lip,
+  });
+  return { root, head, ...expression };
+}
+
+function buildBaby(pose) {
+  const c = COLOURS.baby;
+  const root = new THREE.Group();
+  root.position.set(...pose.position);
+
+  // Trousers and socks
+  add(root, ball, c.trousers, { at: [0, 0.005, 0.01], scale: [0.112, 0.07, 0.098] });
+  for (const { hip, knee, foot } of Object.values(pose.legs)) {
+    limb(root, hip, knee, 0.052, c.trousers);
+    limb(root, knee, foot, 0.047, c.trousers);
+    band(root, knee, foot, 0.98, 0.034, 0.012, c.pinkDark);
+    add(root, ball, c.sock, { at: [foot[0], foot[1] - 0.045, foot[2] + 0.025], scale: [0.036, 0.032, 0.058] });
+  }
+
+  // Sweatshirt: pink below the chest, cream above
+  const chest = (from, to) => new THREE.SphereGeometry(1, 36, 20, 0, Math.PI * 2, from, to - from);
+  const body = { at: [0, 0.115, 0], scale: [0.112, 0.135, 0.095] };
+  add(root, chest(0, Math.PI * 0.45), c.top, body);
+  add(root, chest(Math.PI * 0.45, Math.PI), c.pink, body);
+  add(root, new THREE.BoxGeometry(0.08, 0.04, 0.012), c.pinkDark, { at: [0, 0.085, 0.09], turn: [0.2, 0, 0] });
+  add(root, new THREE.TorusGeometry(0.1, 0.014, 10, 36), c.pinkDark, { at: [0, 0.035, 0.002], turn: [Math.PI / 2, 0, 0], scale: [1, 0.86, 1] });
+
+  // Arms, with the bracelet on the right wrist
+  for (const { shoulder, elbow, hand } of Object.values(pose.arms)) {
+    limb(root, shoulder, elbow, 0.043, c.sleeve);
+    limb(root, elbow, new THREE.Vector3(...elbow).lerp(new THREE.Vector3(...hand), 0.6).toArray(), 0.038, c.sleeve);
+    add(root, ball, c.skin, { at: hand, scale: [0.031, 0.03, 0.033] });
+  }
+  band(root, pose.arms.right.elbow, pose.arms.right.hand, 0.88, 0.032, 0.006, c.gold);
+
+  // Peter Pan collar
+  for (const side of [-1, 1]) {
+    add(root, ball, c.collar, { at: [side * 0.043, 0.215, 0.05], scale: [0.05, 0.014, 0.043], turn: [0.6, 0, -side * 0.3] });
+    add(root, ball, c.collar, { at: [side * 0.043, 0.22, -0.035], scale: [0.05, 0.014, 0.043], turn: [-0.5, 0, -side * 0.3] });
+  }
+
+  // Head
+  const head = new THREE.Group();
+  head.position.set(...pose.neck);
+  root.add(head);
+  const skull = new THREE.Group();
+  skull.position.y = 0.115;
+  head.add(skull);
+  const size = [0.13, 0.13, 0.124];
+  add(skull, ball, c.skin, { scale: size });
+  shell(skull, size.map((r) => r * 1.045), 0, Math.PI * 0.5, -0.68, c.hair);
+  // A short fringe, and the tuft that never lies flat
+  for (const [x, lean] of [[-0.06, 0.5], [-0.03, 0.3], [0, 0.12], [0.03, -0.15], [0.06, -0.4]]) {
+    const lock = add(skull, new THREE.ConeGeometry(0.02, 0.05, 12), c.hairLight, { turn: [0, 0, Math.PI + lean], scale: [1, 1, 0.35] });
+    onFace(lock, size, x, 0.083 - Math.abs(x) * 0.2, 0.004);
+  }
+  add(skull, new THREE.ConeGeometry(0.011, 0.06, 10), c.hair, { at: [0.012, 0.148, -0.02], turn: [0, 0, -0.7] });
+  add(skull, new THREE.ConeGeometry(0.009, 0.045, 10), c.hairLight, { at: [-0.012, 0.145, -0.02], turn: [0, 0, 0.5] });
+
+  for (const side of [-1, 1]) {
+    // Chubby cheeks, so there is something to press against
+    const cheek = new THREE.Group();
+    cheek.position.set(side * 0.066, -0.045, 0.045);
+    skull.add(cheek);
+    add(cheek, ball, c.skin, { scale: [0.06, 0.055, 0.06] });
+    const blush = add(cheek, ball, c.blush, { scale: [0.021, 0.013, 0.006] });
+    onFace(blush, [0.06, 0.055, 0.06], side * 0.021, 0.004);
+    add(skull, ball, c.skinDark, { at: [side * 0.13, -0.015, -0.005], scale: [0.017, 0.03, 0.022] });
+    const brow = add(skull, new THREE.CapsuleGeometry(0.0035, 0.026, 6, 10), c.hair, { turn: [0, 0, Math.PI / 2 - side * 0.18] });
+    onFace(brow, size, side * 0.05, 0.047, 0.003);
+  }
+  add(skull, ball, c.skinDark, { at: [0, -0.022, 0.125], scale: [0.01, 0.0075, 0.007] });
+
+  const expression = buildExpression(skull, size, {
+    eyeX: 0.05, eyeY: 0.002, eyeSize: 0.0215, eyeWhite: false,
+    mouthOn: size, mouthY: -0.058, smile: 0.017, lip: COLOURS.lip,
+  });
+  return { root, head, ...expression };
+}
+
+function buildSet() {
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(COLOURS.background);
+  add(scene, new THREE.CylinderGeometry(1.1, 1.1, 0.04, 72), COLOURS.ground, { at: [0, -0.02, 0] });
+  return scene;
+}
+
+/* ------------------------------------------------------------------ *
+ *  5. ACTING — moves the rigs between the two poses in layout().
+ * ------------------------------------------------------------------ */
+function act(rigs, places, seconds, { line, cuddle }) {
+  const { lerp } = THREE.MathUtils;
+  const { apart, together } = places;
+  const sway = Math.sin(seconds * 1.7) * 0.012;
+
+  // The sway fades out as they meet, or the cheeks would come unstuck.
+  rigs.man.head.rotation.z = lerp(apart.manLean + sway, together.manLean, cuddle);
+  rigs.man.head.rotation.y = lerp(apart.manTurn, together.manTurn, cuddle);
+  rigs.baby.root.rotation.z = lerp(apart.babyLean - sway, together.babyLean, cuddle);
+  rigs.baby.head.rotation.z = lerp(apart.babyHeadLean + sway * 2, together.babyHeadLean, cuddle);
+  rigs.baby.head.rotation.y = lerp(apart.babyTurn, together.babyTurn, cuddle);
+
+  for (const [name, rig] of Object.entries(rigs)) {
+    const speaking = line?.by.includes(name);
+    rig.setMouth(speaking ? 0.35 + 0.65 * Math.abs(Math.sin((seconds % LOOP_SECONDS - line.from) * 7)) : 0);
+    const blink = (seconds + (name === 'man' ? 1.3 : 0)) % 3.7 < 0.13;
+    rig.setEyesClosed(blink || cuddle > 0.85);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ *  6. WORDS — the speech bubble, and the browser's own voice.
+ * ------------------------------------------------------------------ */
+const bubble = document.getElementById('bubble');
+const anchor = new THREE.Vector3();
+const point = new THREE.Vector3();
+
+function showBubble(line, rigs, camera) {
+  bubble.style.visibility = line ? 'visible' : 'hidden';
+  if (!line) return;
+  if (bubble.textContent !== line.text) bubble.textContent = line.text;
+  bubble.style.setProperty('--edge', line.edge);
+
+  anchor.set(0, 0, 0);
+  for (const name of line.by) anchor.add(rigs[name].head.localToWorld(point.set(0, 0.4, 0)));
+  anchor.divideScalar(line.by.length).project(camera);
+
+  const halfWidth = bubble.offsetWidth / 2 + 8;
+  const x = THREE.MathUtils.clamp((anchor.x + 1) / 2 * innerWidth, halfWidth, innerWidth - halfWidth);
+  const y = Math.max((1 - anchor.y) / 2 * innerHeight, bubble.offsetHeight + 8);
+  bubble.style.transform = `translate(${x}px, ${y}px) translate(-50%, -100%)`;
+}
+
+const soundButton = document.getElementById('sound');
+let soundOn = false;
+let lastLine = null;
+
+// Browsers refuse to speak before the visitor has pressed something.
+if ('speechSynthesis' in window) {
+  soundButton.hidden = false;
+  soundButton.addEventListener('click', () => {
+    soundOn = !soundOn;
+    soundButton.setAttribute('aria-pressed', String(soundOn));
+    soundButton.textContent = soundOn ? 'Turn sound off' : 'Turn sound on';
+    speechSynthesis.cancel();
+    if (soundOn && lastLine) speak(lastLine);
+  });
+}
+
+function speak(line) {
+  const words = new SpeechSynthesisUtterance(line.text);
+  words.lang = 'en-US';
+  Object.assign(words, line.voice);
+  speechSynthesis.speak(words);
+}
+
+function speakOnce(line) {
+  if (line && line !== lastLine && soundOn) speak(line);
+  lastLine = line;
+}
+
+/* ------------------------------------------------------------------ *
+ *  7. RUN
+ * ------------------------------------------------------------------ */
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.prepend(renderer.domElement);
+
+const places = layout();
+const scene = buildSet();
+const rigs = { man: buildMan(places.man), baby: buildBaby(places.baby) };
+scene.add(rigs.man.root, rigs.baby.root);
+
+const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 50);
+
+function fit() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  // On a tall screen the lens widens instead, so the camera path stays as it is.
+  const half = Math.tan(THREE.MathUtils.degToRad(16));
+  camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(half * Math.max(1, 0.85 / camera.aspect)));
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', fit);
+fit();
+
+let start = null;
+renderer.setAnimationLoop((now) => {
+  start ??= now;
+  const seconds = (now - start) / 1000;
+  const moment = story(seconds);
+  const view = cameraPath(seconds);
+
+  act(rigs, places, seconds, moment);
+  camera.position.set(...view.position);
+  camera.lookAt(...view.target);
+  scene.updateMatrixWorld();
+  camera.updateMatrixWorld();
+
+  showBubble(moment.line, rigs, camera);
+  speakOnce(moment.line);
+  renderer.render(scene, camera);
+});
+document.getElementById('status').hidden = true;
+</script>
+</body>
+</html>
