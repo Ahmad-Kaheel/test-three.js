@@ -1,5 +1,6 @@
-// Sculpts the two characters with Sculta and writes them into ../index.html.
-// `npm run build` does all four models; `npm run build -- manHead` does one.
+// Sculpts the characters and the meadow with Sculta and writes them into
+// ../index.html. `npm run build` does every model; `npm run build -- manHead tree`
+// does the ones it is given.
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { babyBody, babyHead } from './baby.mjs';
 import { manBody, manHead } from './man.mjs';
+import * as meadow from './meadow.mjs';
 
 const run = promisify(execFile);
 const PAGE = fileURLToPath(new URL('../index.html', import.meta.url));
@@ -23,6 +25,7 @@ if (!source || !SLOT.test(page)) throw new Error('index.html has no layout() fun
 const { man, baby } = new Function(`${source} return layout();`)();
 
 const all = { manHead: manHead(), manBody: manBody(man), babyHead: babyHead(), babyBody: babyBody(baby) };
+for (const [name, sculpt] of Object.entries(meadow)) all[name] = sculpt();
 const wanted = process.argv.slice(2);
 const unknown = wanted.filter((name) => !(name in all));
 if (unknown.length) throw new Error(`No model called ${unknown.join(', ')}. There are: ${Object.keys(all).join(', ')}.`);
@@ -36,7 +39,10 @@ try {
     // --strict refuses a model with holes in it.
     await run(process.execPath, [SCULTA, 'eval', '--strict', '--scene', '--out', model, script]);
     const bytes = await readFile(model);
-    console.log(`${name}: ${Math.round(bytes.length / 1024)} KB`);
+    const header = JSON.parse(bytes.toString('utf8', 20, 20 + bytes.readUInt32LE(12)));
+    const triangles = header.meshes.flatMap((mesh) => mesh.primitives)
+      .reduce((sum, { indices }) => sum + header.accessors[indices].count / 3, 0);
+    console.log(`${name}: ${triangles} triangles, ${Math.round(bytes.length / 1024)} KB`);
     return [name, bytes.toString('base64')];
   }));
   const models = { ...JSON.parse(page.match(SLOT)[2] || '{}'), ...Object.fromEntries(built) };
