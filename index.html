@@ -61,6 +61,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { FullScreenQuad, Pass } from 'three/addons/postprocessing/Pass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
@@ -1615,41 +1616,259 @@ function buildLights(scene) {
   return { flames, moon };
 }
 
-/** A gap in the leaves, as the moon sees it: white where its light comes through. */
+/**
+ * The gaps in the leaves, as the moon sees them: white where its light comes
+ * through. No two share a row or a column, so that the shafts below them stand
+ * apart from the front and from the side.
+ */
 function paintOpening() {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1024;
   const c = canvas.getContext('2d');
   const random = seededRandom(SEED + 1);
   c.fillStyle = '#000'; c.fillRect(0, 0, 1024, 1024);
-  c.fillStyle = '#fff'; c.beginPath();
-  for (let i = 0; i < 9; i += 1) {
-    const a = (i / 9) * Math.PI * 2;
-    c.ellipse(512 + Math.cos(a) * 190, 512 + Math.sin(a) * 170, 150 + random() * 70, 130 + random() * 70, a, 0, 7);
-    c.closePath();
-  }
-  c.fill();
-  c.fillRect(380, 380, 264, 264);
-  c.fillStyle = c.strokeStyle = '#000';
   const leaf = (x, y, turn, long) => {
     c.save(); c.translate(x, y); c.rotate(turn);
     c.beginPath(); c.moveTo(0, 0); c.quadraticCurveTo(long / 2, -long * 0.34, long, 0); c.quadraticCurveTo(long / 2, long * 0.34, 0, 0); c.fill();
     c.restore();
   };
-  // Twigs that reach in from the rim, with leaves on them
-  for (let i = 0; i < 17; i += 1) {
-    const a = (i / 17 + random() * 0.04) * Math.PI * 2;
-    const inwards = a + Math.PI + (random() - 0.5) * 0.9;
-    const [x, y, long] = [512 + Math.cos(a) * 430, 512 + Math.sin(a) * 430, 130 + random() * 170];
-    c.lineWidth = 7; c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(inwards) * long, y + Math.sin(inwards) * long); c.stroke();
-    for (let k = 0.15; k <= 1; k += 0.14) {
-      for (const side of [-1, 1]) leaf(x + Math.cos(inwards) * long * k, y + Math.sin(inwards) * long * k, inwards + side * (0.6 + random() * 0.5), 42 + random() * 34);
+  [2, 5, 0, 4, 1, 3].forEach((row, column) => {
+    const [x, y, r] = [512 + (column - 2.5) * 136, 512 + (row - 2.5) * 136, 62 + random() * 22];
+    c.fillStyle = '#fff'; c.beginPath(); c.ellipse(x, y, r * 1.12, r, random() * 3, 0, 7); c.fill();
+    // Twigs that reach in from the rim, with leaves on them
+    c.fillStyle = c.strokeStyle = '#000'; c.lineWidth = 4;
+    for (let i = 0; i < 6; i += 1) {
+      const a = ((i + random() * 0.6) / 6) * Math.PI * 2;
+      const inwards = a + Math.PI + (random() - 0.5) * 1.3;
+      const [fromX, fromY, long] = [x + Math.cos(a) * r * 1.2, y + Math.sin(a) * r * 1.2, r * (0.35 + random() * 0.6)];
+      const along = (k) => [fromX + Math.cos(inwards) * long * k, fromY + Math.sin(inwards) * long * k];
+      c.beginPath(); c.moveTo(fromX, fromY); c.lineTo(...along(1)); c.stroke();
+      for (let k = 0.2; k <= 1; k += 0.27) {
+        for (const side of [-1, 1]) leaf(...along(k), inwards + side * (0.6 + random() * 0.5), 24 + random() * 18);
+      }
     }
-  }
+  });
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 4;
   return texture;
+}
+
+/**
+ * Moonlight in the air: shafts under the gaps in the leaves, and dust in them.
+ *
+ * A pass after the scene is drawn. It walks along every view ray, as far as the
+ * depth buffer says the ray goes, and counts only the steps the moon reaches.
+ * Where it reaches none, nothing is added, so this is never a fog. The walk
+ * starts behind the two of them, so a shaft cannot cover them from any side.
+ */
+const SHAFTS = {
+  steps: 26,
+  looksRight: 0.36, safety: 0.25,         // brightness for each metre of lit air: what looks right, and the share used
+  most: 0.15,                             // no pixel on the screen gets more than this, dust included
+  subject: { at: [0.13, 0], reach: 0.6 }, // x and z of the two, and metres from there to where shafts may start
+  detail: 0.5,                            // the shafts' size, as a share of the screen
+  dust: { motes: 2600, size: 0.007, brightness: 2.6 },
+};
+
+class ShaftPass extends Pass {
+  constructor(camera, moon) {
+    super();
+    this.camera = camera;
+    this.moon = moon;
+    // Shafts are smoothed when they are joined to the picture, and dust must not be.
+    [this.light, this.motes] = [0, 1].map(() => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false }));
+    const axis = moon.target.position.clone().sub(moon.position).normalize();
+    const colour = new THREE.Color(MOON.colour).multiplyScalar(SHAFTS.looksRight * SHAFTS.safety);
+    this.uniforms = {
+      uDepth: { value: null }, uPicture: { value: null }, uLight: { value: this.light.texture }, uMotes: { value: this.motes.texture },
+      uOpening: { value: moon.map }, uShadow: { value: null }, uMoonView: { value: moon.shadow.matrix },
+      uMoonAt: { value: moon.position }, uCone: { value: new THREE.Vector4(...axis, Math.cos(moon.angle) ** 2) }, uAir: { value: paintAir() }, uColour: { value: colour },
+      uEye: { value: camera.position }, uToView: { value: camera.projectionMatrixInverse }, uToWorld: { value: camera.matrixWorld },
+      uLens: { value: new THREE.Vector2(camera.near, camera.far) }, uStart: { value: 0 }, uSeconds: { value: 0 },
+      uSize: { value: new THREE.Vector2(1, 1) }, uMoteScale: { value: 1 },
+    };
+    const material = (name, fragmentShader, more) => new THREE.ShaderMaterial({
+      name, uniforms: this.uniforms, defines: { STEPS: SHAFTS.steps, MOST: (SHAFTS.most - 1 / 255).toFixed(4), DUST: SHAFTS.dust.brightness.toFixed(3) }, depthTest: false, depthWrite: false, fragmentShader: SHAFT_SHADER.common + fragmentShader,
+      vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4( position.xy, 1.0, 1.0 ); }', ...more,
+    });
+    this.walk = new FullScreenQuad(material('Shafts', SHAFT_SHADER.walk));
+    this.join = new FullScreenQuad(material('ShaftsOnPicture', SHAFT_SHADER.join));
+    this.dust = new THREE.Points(scatterDust(), material('Dust', SHAFT_SHADER.dustFragment, {
+      vertexShader: SHAFT_SHADER.common + SHAFT_SHADER.dustVertex, transparent: true, blending: THREE.AdditiveBlending,
+    }));
+    this.dust.frustumCulled = false;
+  }
+
+  setSize(width, height) {
+    for (const target of [this.light, this.motes]) target.setSize(...[width, height].map((v) => Math.ceil(v * SHAFTS.detail)));
+    this.uniforms.uSize.value.set(this.light.width, this.light.height);
+  }
+
+  render(renderer, writeBuffer, readBuffer) {
+    const { uniforms: u, camera } = this;
+    u.uDepth.value = readBuffer.depthTexture;
+    u.uPicture.value = readBuffer.texture;
+    u.uShadow.value = this.moon.shadow.map.depthTexture;
+    u.uMoteScale.value = SHAFTS.dust.size * this.light.height * camera.projectionMatrix.elements[5];
+    // How deep into the picture the two of them reach, from their feet to the lantern over them.
+    const forward = camera.getWorldDirection(new THREE.Vector3());
+    const [x, z] = SHAFTS.subject.at;
+    u.uStart.value = SHAFTS.subject.reach + Math.max(...[0, 1.9].map((y) => new THREE.Vector3(x, y, z).sub(camera.position).dot(forward)));
+
+    renderer.setRenderTarget(this.light);
+    this.walk.render(renderer);
+    renderer.setRenderTarget(this.motes);
+    renderer.render(this.dust, camera);
+    renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
+    this.join.render(renderer);
+  }
+}
+
+const SHAFT_SHADER = {
+  common: `
+    #include <common>
+    #include <packing>
+    uniform sampler2D uDepth, uPicture, uLight, uMotes, uOpening; uniform sampler2DShadow uShadow; uniform sampler3D uAir;
+    uniform mat4 uMoonView, uToView, uToWorld; uniform vec3 uMoonAt, uColour, uEye; uniform vec4 uCone; uniform vec2 uLens, uSize;
+    uniform float uStart, uSeconds, uMoteScale;
+
+    float deep( vec2 at ) { return - perspectiveDepthToViewZ( textureLod( uDepth, at, 0.0 ).x, uLens.x, uLens.y ); }
+
+    // Does the moon reach this point? It has to come through a gap in the
+    // leaves, and nothing may stand in its way after that.
+    float moonAt( vec3 point ) {
+      vec4 seen = uMoonView * vec4( point, 1.0 );
+      vec3 at = seen.xyz / seen.w;
+      if ( any( greaterThan( abs( at * 2.0 - 1.0 ), vec3( 1.0 ) ) ) ) return 0.0;
+      return textureLod( uOpening, at.xy, 0.0 ).r * textureLod( uShadow, vec3( at.xy, at.z - 0.0006 ), 0.0 );
+    }
+
+    // Air is not even: slow wisps that drift, and thin the light to an eighth.
+    float air( vec3 point ) {
+      vec3 drift = uSeconds * vec3( 0.011, - 0.006, 0.008 );
+      float wisps = textureLod( uAir, point * vec3( 0.075, 0.03, 0.075 ) + drift, 0.0 ).r * 0.65
+                  + textureLod( uAir, point * vec3( 0.19, 0.08, 0.19 ) - drift * 1.7, 0.0 ).r * 0.35;
+      return mix( 0.12, 1.0, smoothstep( 0.36, 0.64, wisps ) );
+    }`,
+
+  walk: `
+    varying vec2 vUv;
+    void main() {
+      float depth = deep( vUv );
+      gl_FragColor = vec4( 0.0, 0.0, 0.0, depth );
+      vec4 far = uToView * vec4( vUv * 2.0 - 1.0, 1.0, 1.0 );
+      vec3 local = normalize( far.xyz / far.w );
+      vec3 ray = mat3( uToWorld ) * local;
+      float from = uStart / - local.z, to = depth / - local.z;
+
+      // Only the part of the ray inside the moon's cone, so that no step is wasted.
+      vec3 away = uEye - uMoonAt;
+      float da = dot( ray, uCone.xyz ), oa = dot( away, uCone.xyz ), edge = uCone.w;
+      float a = da * da - edge, b = da * oa - dot( ray, away ) * edge, c = oa * oa - dot( away, away ) * edge;
+      float root = b * b - a * c;
+      if ( a >= 0.0 || root <= 0.0 ) return;
+      root = sqrt( root );
+      from = max( from, ( - b + root ) / a );
+      to = min( to, ( - b - root ) / a );
+      if ( to <= from ) return;
+
+      float stride = ( to - from ) / float( STEPS );
+      float t = from + stride * fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
+      float lit = 0.0;
+      for ( int i = 0; i < STEPS; i ++, t += stride ) {
+        vec3 point = uEye + ray * t;
+        float reached = moonAt( point );
+        if ( reached > 0.0 ) lit += reached * air( point );
+      }
+      gl_FragColor.rgb = uColour * lit * stride;
+    }`,
+
+  // The shafts are drawn small and a little grainy. Each pixel takes the mean of
+  // the sixteen around it that are as deep as it is, or light would leak over the
+  // edge of what is in front.
+  join: `
+    #include <tonemapping_pars_fragment>
+    varying vec2 vUv;
+
+    // A colour as the last pass will put it on the screen.
+    vec3 onScreen( vec3 light ) { return sRGBTransferOETF( vec4( ACESFilmicToneMapping( light ), 1.0 ) ).rgb; }
+    float gain( vec3 before, vec3 shafts ) { vec3 more = onScreen( before + shafts ) - onScreen( before ); return max( more.r, max( more.g, more.b ) ); }
+
+    void main() {
+      gl_FragColor = textureLod( uPicture, vUv, 0.0 );
+      vec2 pixel = 1.0 / vec2( textureSize( uDepth, 0 ) );
+      float depth = deep( vUv ), nearest = depth;
+      // Two pixels out, because the tip of a hair is thinner than one.
+      for ( int y = - 2; y < 3; y ++ ) for ( int x = - 2; x < 3; x ++ ) {
+        if ( abs( x ) + abs( y ) < 3 ) nearest = min( nearest, deep( vUv + pixel * vec2( x, y ) ) );
+      }
+      if ( nearest < uStart ) return;             // the two of them, their outline, and all that is nearer
+
+      vec2 at = vUv * uSize - 0.5, corner = floor( at ), part = at - corner;
+      vec4 sum = vec4( 0.0 );
+      for ( int y = - 1; y < 3; y ++ ) for ( int x = - 1; x < 3; x ++ ) {
+        vec4 light = texelFetch( uLight, clamp( ivec2( corner ) + ivec2( x, y ), ivec2( 0 ), ivec2( uSize ) - 1 ), 0 );
+        vec2 off = max( 1.0 - abs( vec2( x, y ) - part ) * 0.5, 0.0 );
+        sum += vec4( light.rgb, 1.0 ) * ( off.x * off.y + 0.001 ) / ( 0.05 + abs( light.a - depth ) );
+      }
+      vec3 shafts = sum.rgb / sum.a + texture2D( uMotes, vUv ).rgb;
+      if ( gain( gl_FragColor.rgb, shafts ) > MOST ) {
+        float low = 0.0, high = 1.0;               // halve in on the share that gives exactly the most
+        for ( int i = 0; i < 8; i ++ ) {
+          float share = ( low + high ) * 0.5;
+          if ( gain( gl_FragColor.rgb, shafts * share ) > MOST ) high = share; else low = share;
+        }
+        shafts *= low;
+      }
+      gl_FragColor.rgb += shafts;
+    }`,
+
+  dustVertex: `
+    attribute vec4 way; varying float vGlow; varying float vDepth;
+    void main() {
+      vec3 at = position + 0.22 * sin( uSeconds * way.xyz + way.w * vec3( 1.0, 2.3, 3.7 ) );
+      vec4 seen = viewMatrix * vec4( at, 1.0 );
+      vDepth = - seen.z;
+      vGlow = vDepth > uStart ? moonAt( at ) * ( 0.35 + 0.65 * fract( way.w * 7.3 ) ) : 0.0;
+      gl_Position = vGlow > 0.01 ? projectionMatrix * seen : vec4( 2.0, 2.0, 2.0, 1.0 );
+      float size = uMoteScale / vDepth;
+      gl_PointSize = max( size, 2.0 );
+      vGlow *= min( 1.0, size * size / 1.5 );      // a mote too small for a pixel is a fainter one
+    }`,
+  dustFragment: `
+    varying float vGlow; varying float vDepth;
+    void main() {
+      if ( vDepth > deep( gl_FragCoord.xy / uSize ) ) discard;
+      gl_FragColor = vec4( uColour * DUST * vGlow * smoothstep( 0.5, 0.1, length( gl_PointCoord - 0.5 ) ), 1.0 );
+    }`,
+};
+
+/** Uneven air: a block of seeded noise that repeats in every direction. */
+function paintAir() {
+  const [n, random] = [32, seededRandom(SEED + 3)];
+  const air = new THREE.Data3DTexture(Uint8Array.from({ length: n ** 3 }, () => random() * 255), n, n, n);
+  Object.assign(air, {
+    format: THREE.RedFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, unpackAlignment: 1,
+    wrapS: THREE.RepeatWrapping, wrapT: THREE.RepeatWrapping, wrapR: THREE.RepeatWrapping, needsUpdate: true,
+  });
+  return air;
+}
+
+/** Motes under the gaps in the leaves, from the ground to above the lanterns. */
+function scatterDust() {
+  const random = seededRandom(SEED + 4);
+  const [places, ways] = [[], []];
+  for (let i = 0; i < SHAFTS.dust.motes; i += 1) {
+    const [angle, out, up] = [random() * Math.PI * 2, Math.sqrt(random()) * MOON.width / 2, (0.05 + random() * 4) / MOON.from[1]];
+    const ground = [MOON.to[0] + Math.cos(angle) * out, 0, MOON.to[2] + Math.sin(angle) * out];
+    places.push(...ground.map((v, k) => v + (MOON.from[k] - v) * up));
+    ways.push(0.1 + random() * 0.2, 0.06 + random() * 0.12, 0.1 + random() * 0.2, random() * 40);
+  }
+  const dust = new THREE.BufferGeometry();
+  dust.setAttribute('position', new THREE.Float32BufferAttribute(places, 3));
+  dust.setAttribute('way', new THREE.Float32BufferAttribute(ways, 4));
+  return dust;
 }
 
 /** Night sky, painted on the inside of the world: dark, and never quite black. */
@@ -1904,8 +2123,12 @@ const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 50);
 
 // Bloom for what is brighter than anything a lamp can light: flames, and their
 // glint on metal. Then the filmic curve, which OutputPass takes from the renderer.
-const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, {
+  type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(1, 1),
+}));
 composer.addPass(new RenderPass(scene, camera));
+const shafts = new ShaftPass(camera, moon);
+composer.addPass(shafts);
 composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.42, 0.55, 3));
 composer.addPass(new OutputPass());
 
@@ -1935,7 +2158,7 @@ renderer.setAnimationLoop((now) => {
     light.intensity = power * strength;
     current.flames[i].scale.set(1, 0.4 + strength * 0.6, 1);
   });
-  water.material.uniforms.uSeconds.value = seconds;
+  water.material.uniforms.uSeconds.value = shafts.uniforms.uSeconds.value = seconds;
   camera.position.set(...view.position);
   camera.lookAt(...view.target);
   scene.updateMatrixWorld();

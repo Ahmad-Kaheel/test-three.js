@@ -22,6 +22,7 @@ the two can be compared.
 | the lamps: where they are, how strong, which one casts shadows | `LAMPS` in `index.html` |
 | the moonlight, the night's colours and the low blue ambient | `MOON`, `NIGHT` and `buildLights()` in `index.html` |
 | the water: how much it reflects, its ripples, how clear it is | `WATER` in `index.html` |
+| the light shafts and the dust in them | `SHAFTS` in `index.html` |
 | how the flames flicker | `flicker()` in `index.html` |
 | the bloom and the exposure | section 10 of `index.html` |
 | the basic characters | section 5a of `index.html` |
@@ -89,6 +90,16 @@ fades with the square of the distance and flickers in its own way. The lantern i
 front casts shadows, from everything within `NEAR` metres. A lamp moved to the
 height of a face will cover it from some angle.
 
-The moonlight comes through a gap in the leaves, painted in `paintOpening()`, and
-lands behind them. Bloom starts at a brightness that only flames, and glints of
+The moonlight comes through six gaps in the leaves, painted in `paintOpening()`,
+and lands behind them.
+
+`ShaftPass` makes that light visible in the air. It reads the depth buffer and
+walks along every view ray in 26 steps, and counts only the steps the moon
+reaches, so the air elsewhere stays exactly as dark as it was. Slow noise breaks
+the shafts up, and dust shows only inside them. The walk starts behind the two of
+them: from the back, where the moonlight lies between them and the camera, there
+are no shafts. `most` in `SHAFTS` is the most that any pixel on the screen can
+gain, measured after the filmic curve.
+
+Bloom starts at a brightness that only flames, and glints of
 them, reach. The picture then goes through the ACES filmic curve.
