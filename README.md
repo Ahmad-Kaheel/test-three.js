@@ -1,8 +1,8 @@
 # Malakanas
 
 A small Three.js scene: a baby says "Malak", a man says "Anas", then they say
-"Malakanas" together, cheek to cheek, in a meadow at night, by the light of lanterns and candles, while
-the camera circles them.
+"Malakanas" together, cheek to cheek, in a flooded meadow at night, by the light of lanterns and
+candles, while the camera circles them.
 
 Open `index.html` in a browser. It needs the internet, because Three.js is
 loaded from a CDN. The button at the bottom left switches between the sculpted
@@ -21,6 +21,7 @@ the two can be compared.
 | how a material looks, and its flaws | `SUBSTANCES` in `index.html` |
 | the lamps: where they are, how strong, which one casts shadows | `LAMPS` in `index.html` |
 | the moonlight, the night's colours and the low blue ambient | `MOON`, `NIGHT` and `buildLights()` in `index.html` |
+| the water: how much it reflects, its ripples, how clear it is | `WATER` in `index.html` |
 | how the flames flicker | `flicker()` in `index.html` |
 | the bloom and the exposure | section 10 of `index.html` |
 | the basic characters | section 5a of `index.html` |
@@ -67,6 +68,18 @@ the position on the shape. That is why a new shape needs no unwrapping.
 
 Metal and glass reflect a small night scene painted in `buildMirror()`, with a
 light in it for every lamp and for the moon.
+
+## The water
+
+A centimetre of rainwater lies over the meadow, and the patch of earth they stand
+on is just out of it. Three.js's `Reflector` draws the scene a second time from a
+camera mirrored at the water's height, and the shader in `pourWater()` lays that
+picture on the surface. It reflects strongly far away and hardly at all straight
+down (Fresnel), and moving ripples bend it. What it does not reflect shows the
+ground below, which is how the pools of moonlight and lamplight stay visible.
+
+The second drawing is what the water costs. A smaller `detail` in `WATER` makes
+it cheaper and softer.
 
 ## The light
 
