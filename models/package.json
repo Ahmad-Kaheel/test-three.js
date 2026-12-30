@@ -1,0 +1,7 @@
+{
+  "name": "malakanas-models",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": { "sculta-3d": "0.6.0" }
+}
